@@ -1,0 +1,4 @@
+date,status,trades,net_pnl
+2026-09-15,expiry or incomplete opening range,0,0.0
+2026-09-16,proxy replay,1,-1996.0
+2026-09-17,proxy replay,1,-1584.75
