@@ -1,0 +1,10 @@
+using System.Text.Json;
+record ArchiveRequest(bool Enabled,bool Confirmed);
+// Local, opt-in, sampled fresh watchlist snapshots only; no credentials, no broker orders.
+sealed class MarketArchive(KiteStream stream,IWebHostEnvironment env):BackgroundService{
+    readonly object gate=new();bool enabled;DateTimeOffset? last;long samples;string note="Off. Confirm local storage is permitted by your market-data agreement.";const long Limit=256L*1024*1024;
+    string Root=>Path.Combine(env.ContentRootPath,"data","market-archive");
+    public object Read(){lock(gate)return new{enabled,last,samples,note,dailyLimitMiB=256};}
+    public object Set(ArchiveRequest r){lock(gate){if(r.Enabled&&!r.Confirmed)throw new InvalidOperationException("Confirm permitted local market-data retention first.");enabled=r.Enabled;note=enabled?"Waiting for fresh market-hours quotes.":"Off";return Read();}}
+    protected override async Task ExecuteAsync(CancellationToken ct){using var timer=new PeriodicTimer(TimeSpan.FromSeconds(1));while(await timer.WaitForNextTickAsync(ct)){lock(gate){if(!enabled)continue;}try{var f=stream.Capture();var fresh=f.Quotes.Where(x=>x.Fresh&&x.Tick!=null).ToArray();if(!f.Ready||fresh.Length==0)continue;Directory.CreateDirectory(Root);var path=Path.Combine(Root,$"quotes-{f.Day:yyyy-MM-dd}.ndjson");var line=JsonSerializer.Serialize(new{captured=f.Now,day=f.Day,expiring=f.Expiring,subscribed=f.Quotes.Length,quotes=fresh},new JsonSerializerOptions(JsonSerializerDefaults.Web))+"\n";if((File.Exists(path)?new FileInfo(path).Length:0)+System.Text.Encoding.UTF8.GetByteCount(line)>Limit){lock(gate){enabled=false;note="Daily archive limit reached; recording stopped.";}continue;}await File.AppendAllTextAsync(path,line,ct);lock(gate){last=f.Now;samples++;note="Recording fresh sampled watchlist snapshots locally.";}}catch(OperationCanceledException)when(ct.IsCancellationRequested){break;}catch(Exception){lock(gate){enabled=false;note="Archive write failed; recording stopped. Check local disk.";}}}}
+}
