@@ -28,6 +28,7 @@ interface ResearchState {engineVersion?:string;usedMarginToday?:number;dailyStop
 @Component({selector:'app-root',standalone:true,imports:[CommonModule,FormsModule],templateUrl:'./app.html'})
 class App implements OnInit,OnDestroy {
  tab="overview"; tabs=[{id:"overview",label:"Overview"},{id:"market",label:"Market data"},{id:"analysis",label:"Technical analysis"},{id:"evidence",label:"Market evidence"},{id:"backtest",label:"Backtesting"},{id:"journal",label:"Trade journal"},{id:"archive",label:"Legacy journal"}];
+ get currentTabLabel(): string { return this.tabs.find(item => item.id === this.tab)?.label ?? "Workspace"; }
  evidence:any[]=[]; oiEvidence:any[]=[]; evidenceError=""; evidenceTimer=0;
  async refreshEvidence(){try{const [a,b]=await Promise.all([fetch('/api/evidence/cues',{cache:'no-store'}),fetch('/api/evidence/oi',{cache:'no-store'})]);if(!a.ok||!b.ok)throw Error('Evidence API unavailable');this.evidence=await a.json();this.oiEvidence=await b.json();this.evidenceError='';}catch(e){this.evidenceError=e instanceof Error?e.message:'Evidence unavailable';}}
 
