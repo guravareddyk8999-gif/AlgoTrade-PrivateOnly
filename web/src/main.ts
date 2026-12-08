@@ -27,7 +27,29 @@ interface ResearchPosition {id:string;opened:string;trade:Candidate;pnl:number;p
 interface ResearchState {engineVersion?:string;usedMarginToday?:number;dailyStop?:number;availableCapital?:number;now:string;armed:boolean;note:string;monitor:string;scanning:boolean;scanned:string|null;offer:{id:string;expires:string;candidate:Candidate}|null;analyses:{index:string;time:string;scores:Score[];note:string;candidates:Candidate[]}[];active:ResearchPosition|null;closed:{position:ResearchPosition;closedAt:string;reason:string}[];events:{time:string;type:string;detail:string}[];net:number}
 @Component({selector:'app-root',standalone:true,imports:[CommonModule,FormsModule],templateUrl:'./app.html'})
 class App implements OnInit,OnDestroy {
- tab="overview"; tabs=[{id:"overview",label:"Overview"},{id:"market",label:"Market data"},{id:"analysis",label:"Technical analysis"},{id:"evidence",label:"Market evidence"},{id:"backtest",label:"Backtesting"},{id:"journal",label:"Trade journal"},{id:"archive",label:"Legacy journal"}];
+ tab="overview"; tabs=[{id:"overview",label:"Overview"},{id:"market",label:"Market data"},{id:"forward",label:"Signal accuracy"},{id:"analysis",label:"Technical analysis"},{id:"evidence",label:"Market evidence"},{id:"backtest",label:"Backtesting"},{id:"journal",label:"Trade journal"},{id:"archive",label:"Legacy journal"}];
+ estimatedCostPerLot: number | null = null;
+ get paperPerformance() {
+   const cost = this.estimatedCostPerLot;
+   if (cost === null || !Number.isFinite(cost) || cost < 0 || !this.research) return null;
+   const trades = this.research.closed.filter(x => x.position.trade.index === this.forwardIndex);
+   const pnl = trades.map(x => x.position.pnl + x.position.trade.cost - cost * (x.position.trade.lots || 1));
+   return {count:pnl.length, wins:pnl.filter(value => value > 0).length, net:pnl.reduce((a,b) => a+b,0)};
+ }
+ forwardIndex = "NIFTY";
+ forwardReport: {status:string; observations:number; pending:number; missing:number;
+   metrics:{label:string;bias:string;called:number;correct:number;actual:number}[];
+   recent:{issued:string;start:string;price:string;vwap:string;breadth:string;evidence:string;outcome:string|null}[]} | null = null;
+ forwardError = "";
+ async loadForward() {
+   const index = this.forwardIndex;
+   try {
+     const response = await fetch('/api/research/forward?index=' + index, {cache:'no-store'});
+     if (!response.ok) throw Error();
+     const result = await response.json();
+     if (index === this.forwardIndex) { this.forwardReport = result; this.forwardError = ""; }
+   } catch { if (index === this.forwardIndex) this.forwardError = "Signal journal unavailable"; }
+ }
  get currentTabLabel(): string { return this.tabs.find(item => item.id === this.tab)?.label ?? "Workspace"; }
  evidence:any[]=[]; oiEvidence:any[]=[]; evidenceError=""; evidenceTimer=0;
  async refreshEvidence(){try{const [a,b]=await Promise.all([fetch('/api/evidence/cues',{cache:'no-store'}),fetch('/api/evidence/oi',{cache:'no-store'})]);if(!a.ok||!b.ok)throw Error('Evidence API unavailable');this.evidence=await a.json();this.oiEvidence=await b.json();this.evidenceError='';}catch(e){this.evidenceError=e instanceof Error?e.message:'Evidence unavailable';}}

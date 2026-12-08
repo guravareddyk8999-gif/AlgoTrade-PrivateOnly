@@ -21,3 +21,11 @@ External data links: https://www.nseix.com/ ; https://www.nseindia.com/reports/f
 
 ## Verification and limits
 C# self-tests added for OI scoring and cue freshness/weights. .NET SDK unavailable in authoring environment; run local verification task. Angular dependency build also unverified here; TypeScript syntax and ZIP integrity checked. Actual Kite data, previous OI retrieval and end-to-end live behaviour require local market-hours validation. The manual source inputs are not an external data connector, cannot guarantee report accuracy and may be stale if not updated. No automated event calendar. V7.2 historical replay has not been changed to consume these new external/rolling OI features. Do not use this as a real-money system.
+
+## Forward signal journal
+
+Open **Signal accuracy** and select NIFTY or SENSEX. Connect the Kite watchlists during market hours to record experimental observations. The journal runs independently of arming. Each row freezes the price structure call, the VWAP-filtered call and the participation-filtered call before the evaluation window starts. The price rule compares two completed 15-minute bars and the five-minute close against the opening range. An inside 15-minute bar, a close within the opening range and ADX below 20 define the neutral setup. Each additional filter can abstain. All variants share the same windows, including those where every rule waits.
+
+The first open of the next five-minute bar starts a 30-minute evaluation. Its band is one five-minute ATR on either side of that open. A close outside the band determines direction. A window fully contained in the band counts as neutral. An excursion with a finish inside counts as mixed. Missing candles are excluded and counted separately. Capture counts observed windows of the selected outcome, including those where the rule waited. Consecutive observations overlap and can describe the same market move. These are experimental window-level measurements.
+
+Refresh the journal to view results. Keep the local API and watchlists running through the evaluation period. Forward records persist in `api/data/forward-signals-v1.json`. The paper-performance comparison uses recorded paper fills for the selected index and a user-entered estimate of total round-trip charges per spread lot.

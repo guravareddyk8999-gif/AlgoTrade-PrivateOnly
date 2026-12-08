@@ -6,7 +6,7 @@
     </div>
     <nav aria-label="Workspace">
       <button *ngFor="let item of tabs" type="button" [class.selected]="tab===item.id"
-        [attr.aria-current]="tab===item.id ? 'page' : null" (click)="tab=item.id">
+        [attr.aria-current]="tab===item.id ? 'page' : null" (click)="tab=item.id; item.id==='forward' && loadForward()">
         <span class="nav-icon" [attr.data-icon]="item.id" aria-hidden="true"></span>
         {{item.label}}
       </button>
@@ -27,6 +27,24 @@
         <button *ngIf="tab==='overview' && !kite?.connected" type="button" class="market-link" (click)="tab='market'">Open market data <span class="diagonal-arrow" aria-hidden="true"></span></button>
       </div>
     </header>
+<section *ngIf="tab==='forward'">
+  <div class="sectionhead"><h2>Forward signal journal</h2><button class="secondary" (click)="loadForward()">Refresh journal</button></div>
+  <p>During market hours, connected watchlists record one observation per eligible five-minute bar. Each rule is evaluated over the same 30 minutes, starting at the next five-minute open. Bullish and bearish outcomes require a closing move beyond one signal-time ATR. Neutral requires the entire window to stay inside that band.</p>
+  <label>Index<select [(ngModel)]="forwardIndex" (ngModelChange)="forwardReport=null;loadForward()"><option>NIFTY</option><option>SENSEX</option></select></label>
+  <details><summary>Paper trade performance after estimated costs</summary>
+    <label>Estimated round-trip charges per spread lot (₹)<input type="number" min="0" step="0.01" [(ngModel)]="estimatedCostPerLot" placeholder="Enter a cost estimate"></label>
+    <p>Uses closed paper fills for the selected index. Your estimate replaces previously booked charges for this comparison. Bid/ask execution is already reflected in recorded fills.</p>
+    <p *ngIf="paperPerformance as perf">{{perf.wins}} profitable / {{perf.count}} closed · Win rate {{perf.count ? (100*perf.wins/perf.count | number:'1.0-1')+'%' : '—'}} · Estimated net {{money(perf.net)}} · Average per trade {{perf.count ? money(perf.net/perf.count) : '—'}}</p>
+  </details>
+  <p *ngIf="forwardError" class="error">{{forwardError}}</p>
+  <ng-container *ngIf="forwardReport as r">
+    <p class="notice">{{r.status}} · {{r.observations}} observations · {{r.pending}} pending · {{r.missing}} missing outcomes</p>
+    <div class="scroll"><table><thead><tr><th>Evidence</th><th>View</th><th>Correct / calls</th><th>Accuracy</th><th>Capture of observed moves</th></tr></thead><tbody>
+    <tr *ngFor="let m of r.metrics"><td>{{m.label}}</td><td>{{m.bias}}</td><td>{{m.correct}} / {{m.called}}</td><td>{{m.called ? (100*m.correct/m.called | number:'1.0-1')+'%' : '—'}}</td><td>{{m.actual ? m.correct+' / '+m.actual : '—'}}</td></tr></tbody></table></div>
+    <h3>Recent observations</h3><p *ngIf="!r.recent.length">The first eligible completed bar will appear here.</p>
+    <details *ngFor="let c of r.recent"><summary>{{c.issued | date:'dd MMM HH:mm':'+0530'}} IST · {{c.price}} · Outcome {{c.outcome ?? 'Pending'}}</summary><p>With VWAP: {{c.vwap}} · With breadth: {{c.breadth}} · Evaluation starts {{c.start | date:'HH:mm':'+0530'}} IST</p><p>{{c.evidence}}</p></details>
+  </ng-container>
+</section>
 <div class="metrics kpis" [hidden]="tab!=='overview'"><article><small>Virtual starting capital</small><strong>₹25,00,000</strong><small>Monthly objective 3–5% · not a forecast</small></article><article><small>Active margin</small><strong>{{money(research?.active?.trade?.margin??0)}}</strong><small>Actual basket margin at entry</small></article><article><small>Unallocated starting capital</small><strong>{{money(research?.availableCapital??2500000)}}</strong><small>Before realised P&amp;L</small></article><article><small>Daily loss threshold</small><strong>{{money(research?.dailyStop??0)}}</strong><small>Highest deployed margin today (base for 1% stop): {{money(research?.usedMarginToday??0)}}</small></article></div>
 <p *ngIf="error" class="error" role="alert">{{error}}</p><p *ngIf="s?.exitDue" class="error">Legacy manual position exit due. Close it from the legacy journal tab.</p>
 <section class="research-panel" [hidden]="tab!=='overview'"><div class="sectionhead"><h2>Paper trading engine</h2><small>Backend {{research?.engineVersion || "version not reported"}}</small></div>

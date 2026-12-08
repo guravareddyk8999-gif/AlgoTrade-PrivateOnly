@@ -1,6 +1,7 @@
 using System.Text.Json;
 
-if(args.Contains("--research-self-test")){Technical.SelfTest();KitePackets.SelfTest();Quant.SelfTest();HistoricalReplay.SelfTest();OpenInterestService.SelfTest();SentimentService.SelfTest();ExternalEvidence.SelfTest();return;}
+if(args.Contains("--research-self-test")){ForwardSignals.SelfTest();Technical.SelfTest();KitePackets.SelfTest();Quant.SelfTest();HistoricalReplay.SelfTest();OpenInterestService.SelfTest();SentimentService.SelfTest();ExternalEvidence.SelfTest();return;}
+if(args.Contains("--forward-self-test")){ForwardSignals.SelfTest();return;}
 if(args.Contains("--indicator-self-test")){Technical.SelfTest();return;}
 if(args.Contains("--stream-self-test")){KitePackets.SelfTest();return;}
 var builder = WebApplication.CreateBuilder(args);
@@ -23,7 +24,10 @@ builder.Services.AddHostedService<ResearchPaper>(sp=>sp.GetRequiredService<Resea
 builder.Services.AddSingleton<BacktestService>();
 builder.Services.AddSingleton<MarketArchive>();
 builder.Services.AddHostedService<MarketArchive>(sp=>sp.GetRequiredService<MarketArchive>());
+builder.Services.AddSingleton<ForwardSignals>();
+builder.Services.AddHostedService<ForwardSignals>(sp => sp.GetRequiredService<ForwardSignals>());
 var app = builder.Build();
+app.MapGet("/api/research/forward", (string index, ForwardSignals signals) => signals.Report(index));
 app.MapGet("/api/state", (PaperJournal j) => j.Read());
 app.MapPost("/api/preview", () => Results.BadRequest(new{error="Legacy entry disabled in V7; use research panel."}));
 app.MapPost("/api/approve", () => Results.BadRequest(new{error="Legacy entry disabled in V7; use research panel."}));
