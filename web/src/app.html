@@ -31,6 +31,9 @@
 <p *ngIf="error" class="error" role="alert">{{error}}</p><p *ngIf="s?.exitDue" class="error">Legacy manual position exit due. Close it from the legacy journal tab.</p>
 <section class="research-panel" [hidden]="tab!=='overview'"><div class="sectionhead"><h2>Paper trading engine</h2><small>Backend {{research?.engineVersion || "version not reported"}}</small></div>
 <p class="notice">In Market data, connect Kite and start both-index watchlists first. Confirm the trading calendar and major-event risk yourself. Automatic entry window: 09:45–15:00 IST (no new entries at or after 15:00); normal exit attempt 15:10 IST. Scores are experimental; missing evidence gets zero points. Target new position margin ₹12.5L (not a minimum); smaller executable baskets are allowed. Confidence-tier ceiling, five-level executable depth and virtual-capital loss bound apply. Overnight disabled. Scenario profit is not expected profit or a probability.</p>
+<details class="entry-rules"><summary>How directional entries qualify</summary>
+<p>A bullish or bearish direction score of 80/100 or higher can qualify with a raw setup score of at least 60 and a direction lead of at least 10 points. The same bias must qualify on two consecutive completed 5-minute bars. Local confirmation and market filters still apply. The strong-direction path uses the lowest position-sizing tier.</p>
+</details>
 <label class="check"><input type="checkbox" [(ngModel)]="sessionConfirmed"> I checked today is a normal trading session and major economic events do not prohibit trading.</label>
 <button (click)="researchAction('arm',{confirmed:sessionConfirmed})" [disabled]="researchBusy || !sessionConfirmed || !kite?.connected || research?.armed">Arm automatic paper session</button> <button class="secondary" (click)="researchAction('disarm')" [disabled]="researchBusy || !research?.armed">Disarm new entries</button>
 <p *ngIf="researchError" class="error">{{researchError}}</p>

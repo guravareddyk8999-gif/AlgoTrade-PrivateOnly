@@ -155,8 +155,44 @@ static class Quant
     public static double Fade(double x,double full,double zero)=>1-Ramp(x,full,zero);
     public static double Band(double x,double lowZero,double lowFull,double highFull,double highZero)=>Math.Min(Ramp(x,lowZero,lowFull),Fade(x,highFull,highZero));
     static ScorePart Grade(string name,double weight,double fraction,string evidence,bool available=true)=>new(name,available?Math.Round(weight*Math.Clamp(fraction,0,1),2):0,weight,evidence,available);
-    public static SignalScore? EligibleBias(SignalScore[] scores){if(scores.Length<2)return null;var top=scores.OrderByDescending(x=>x.Score).First();return top.Confirmed&&top.EntryCap>=70&&top.Score>=70&&top.Score-scores.Where(x=>x.Bias!=top.Bias).Max(x=>x.Score)>=20?top:null;}
-    public static double PersistentConfidence(SignalScore[] current,SignalScore[] prior){var a=EligibleBias(current);var b=EligibleBias(prior);if(a==null||b==null||a.Bias!=b.Bias)return 0;var score=Math.Min(Math.Min(a.Score,b.Score),Math.Min(a.EntryCap,b.EntryCap));return Math.Min(score,Math.Min(a.DataCompleteness,b.DataCompleteness)<95?89:100);}
+    private sealed record EntrySignal(SignalScore Signal, double Confidence, bool Directional);
+
+    private static EntrySignal? EligibleBias(SignalScore[] scores)
+    {
+        if (scores.Length < 2) return null;
+        var top = scores.MaxBy(x => x.Score)!;
+        var rivals = scores.Where(x => x.Bias != top.Bias).ToArray();
+        if (rivals.Length == 0) return null;
+
+        if (top.Confirmed && top.EntryCap >= 70 && top.Score >= 70
+            && top.Score - rivals.Max(x => x.Score) >= 20)
+            return new(top, Math.Min(top.Score, top.EntryCap), false);
+
+        // Strong local direction can compensate for a weaker composite score in paper trading.
+        // Limit this route to the smallest existing allocation and short-delta tier.
+        var direction = scores.MaxBy(x => x.DirectionScore);
+        if (direction is null || direction.Bias is not ("Bullish" or "Bearish")
+            || !direction.Confirmed || direction.EntryCap < 70 || direction.Score < 60
+            || direction.DirectionScore is not >= 80)
+            return null;
+
+        var directionalRivals = scores.Where(x => x.Bias != direction.Bias).ToArray();
+        if (directionalRivals.Length == 0 || directionalRivals.Any(x => !x.DirectionScore.HasValue)
+            || direction.DirectionScore.Value - directionalRivals.Max(x => x.DirectionScore!.Value) < 10)
+            return null;
+
+        return new(direction, Math.Min(74, direction.EntryCap), true);
+    }
+
+    public static double PersistentConfidence(SignalScore[] current, SignalScore[] prior)
+    {
+        var a = EligibleBias(current);
+        var b = EligibleBias(prior);
+        if (a == null || b == null || a.Signal.Bias != b.Signal.Bias) return 0;
+
+        double coverageCeiling = Math.Min(a.Signal.DataCompleteness, b.Signal.DataCompleteness) < 95 ? 89 : 100;
+        return Math.Min(Math.Min(a.Confidence, b.Confidence), coverageCeiling);
+    }
     public static bool EntryExpiryAllowed(bool indexExpiryToday,DateOnly day,DateOnly expiry)=>!indexExpiryToday&&expiry>day;
     public static IndexAnalysis Analyse(string index,TechnicalSnapshot h,FeedView feed,OiReport? oi=null,CueView[]? cues=null,ResearchCandidate? revalidate=null,SignalScore[]? priorScores=null,ParticipationReport? participation=null){
         var now=Technical.Ist(feed.Now);var day=DateOnly.FromDateTime(now.Date);var options=feed.Quotes.Where(q=>q.Contract.Index==index&&(q.Contract.Right is "CE" or "PE")&&DateOnly.TryParse(q.Contract.Expiry,out var ex)&&ex>day).ToArray();var nearest=options.Select(q=>q.Contract.Expiry).Order().FirstOrDefault();options=options.Where(q=>q.Contract.Expiry==nearest).ToArray();
@@ -230,10 +266,12 @@ static class Quant
         SignalScore Guard(SignalScore x){var g=MarketGuard.Evaluate(x.Bias,structure,participation,oi);bool allowed=EntryExpiryAllowed(expiryToday,day,expiry);return x with{EntryCap=allowed?g.Ceiling:0,Parts=x.Parts.Append(new ScorePart("Independent entry filter (unweighted)",0,0,(allowed?"":"Expiry-day observation only; entry ceiling 0. Non-expiry guard: ")+g.Detail)).ToArray()};}
         SignalScore[] scores=[Guard(Direction(true)),Guard(Direction(false)),Guard(new("Neutral",np.Sum(x=>x.Earned),np,inside&&around&&stable&&adx<20&&volOk,DirectionScore:neutralDirection,ConfirmationDetail:$"Inside opening range {inside}; VWAP crossing/distance {around}; bands stable {stable}; ADX <20 {adx<20}; volatility {volOk}"))];
         if(!EntryExpiryAllowed(expiryToday,day,expiry))return new(index,now,scores,"Expiry-day observation only; no executable candidates. Scores use next available expiry IV/OI. "+string.Join(" | ",scores.Select(x=>$"{x.Bias}: direction {x.DirectionScore:F1}; raw setup {x.Score:F1}; {x.ConfirmationDetail}")),[]);
-        var top=EligibleBias(scores);
-        if(top==null)return new(index,now,scores,"No confirmed eligible bias; raw score, confirmation and independent entry filter: "+string.Join(" | ",scores.Select(x=>$"{x.Bias} direction {x.DirectionScore:F1}, raw setup {x.Score:F1}, confirmed {x.Confirmed}, ceiling {x.EntryCap:F0}: {x.ConfirmationDetail}; {x.Parts[^1].Evidence}")),[]);
+        var entry=EligibleBias(scores);
+        if(entry==null)return new(index,now,scores,"No confirmed eligible bias; raw score, confirmation and independent entry filter: "+string.Join(" | ",scores.Select(x=>$"{x.Bias} direction {x.DirectionScore:F1}, raw setup {x.Score:F1}, confirmed {x.Confirmed}, ceiling {x.EntryCap:F0}: {x.ConfirmationDetail}; {x.Parts[^1].Evidence}")),[]);
+        var top=entry.Signal;
+        string route=entry.Directional?"strong directional":"standard";
         double entryScore=PersistentConfidence(scores,priorScores??[]);
-        if(entryScore<70)return new(index,now,scores,$"{top.Bias} raw {top.Score:F1}; waiting for same eligible bias on two consecutive completed 5-minute bars (>=70 and 20-point raw lead on both); current entry ceiling {top.EntryCap:F0}.",[]);
+        if(entryScore<70)return new(index,now,scores,$"{top.Bias} direction {top.DirectionScore:F1}, raw {top.Score:F1} ({route} path); waiting for the same eligible bias on two consecutive completed 5-minute bars. Current entry ceiling {top.EntryCap:F0}.",[]);
         double minDelta=MinShortDelta(entryScore), maxDelta=MaxShortDelta(entryScore);
         var candidates=new List<ResearchCandidate>();
         int tested=0,unequal=0,creditRejected=0,lossRejected=0,maxProfitRejected=0,scenarioRejected=0,stressRewardRejected=0;
@@ -252,7 +290,7 @@ static class Quant
             var nearest=side.OrderBy(l=>Math.Max(0,Math.Max(minDelta-Math.Abs(l.Model.Delta),Math.Abs(l.Model.Delta)-maxDelta))).ThenBy(l=>Math.Abs(Math.Abs(l.Model.Delta)-(minDelta+maxDelta)/2)).Take(3).Select(l=>$"{l.Strike:F0}@{Math.Abs(l.Model.Delta):F3}");
             return $"{right} short strikes in band {eligible.Length}, shorts with hedge {wings.Select(w=>w[1].Token).Distinct().Count()}, nearest strikes(abs delta) [{string.Join(", ",nearest)}]";
         }
-        string diagnostics=$"{top.Bias} raw {top.Score:F1}, persistent entry confidence {entryScore:F1}, entry ceiling {top.EntryCap:F0}; option quotes {options.Length}, fresh/depth/spread pass {options.Count(Depth)}, valid IV {legs.Length}; short delta {minDelta:F2}-{maxDelta:F2}; forward {fwd.Value:F2}, liquid strike range {strikes[0]:F0}-{strikes[^1]:F0}, step {step:F0}; {StrikeDiagnostics("PE")}; {StrikeDiagnostics("CE")}; PE wings {Wings("PE").Count()}, CE wings {Wings("CE").Count()}, ATM PE wings {(top.Bias=="Neutral"&&entryScore>=90?Wings("PE",true).Count():0)}, ATM CE wings {(top.Bias=="Neutral"&&entryScore>=90?Wings("CE",true).Count():0)}; combinations tested {tested}; rejected lot/width {unequal}, credit {creditRejected}, max loss {lossRejected}, max profit {maxProfitRejected}, nonpositive scenario {scenarioRejected}, modeled reward/stress {stressRewardRejected}; best scenario INR (excluding fees) {(bestScenario.HasValue?bestScenario.Value.ToString("F2",System.Globalization.CultureInfo.InvariantCulture):"n/a")}; passed {candidates.Count}";
+        string diagnostics=$"{top.Bias} direction {top.DirectionScore:F1}, raw {top.Score:F1} ({route} path), persistent entry confidence {entryScore:F1}, entry ceiling {top.EntryCap:F0}; option quotes {options.Length}, fresh/depth/spread pass {options.Count(Depth)}, valid IV {legs.Length}; short delta {minDelta:F2}-{maxDelta:F2}; forward {fwd.Value:F2}, liquid strike range {strikes[0]:F0}-{strikes[^1]:F0}, step {step:F0}; {StrikeDiagnostics("PE")}; {StrikeDiagnostics("CE")}; PE wings {Wings("PE").Count()}, CE wings {Wings("CE").Count()}, ATM PE wings {(top.Bias=="Neutral"&&entryScore>=90?Wings("PE",true).Count():0)}, ATM CE wings {(top.Bias=="Neutral"&&entryScore>=90?Wings("CE",true).Count():0)}; combinations tested {tested}; rejected lot/width {unequal}, credit {creditRejected}, max loss {lossRejected}, max profit {maxProfitRejected}, nonpositive scenario {scenarioRejected}, modeled reward/stress {stressRewardRejected}; best scenario INR (excluding fees) {(bestScenario.HasValue?bestScenario.Value.ToString("F2",System.Globalization.CultureInfo.InvariantCulture):"n/a")}; passed {candidates.Count}";
         return new(index,now,scores,(candidates.Count==0?"No spread passed preliminary risk/scenario filters. ":"Candidates are scenarios, not validated expected returns. ")+diagnostics,SelectCandidates(candidates,revalidate));
     }
     public static void SelfTest(){AuctionEvidence.SelfTest();MarketGuard.SelfTest();TrendEvidence.SelfTest();void Check(bool x,string s){if(!x)throw new Exception(s);}var p=Price(25700,26000,5d/365,.15,true);var fit=Fit(25700,26000,5d/365,p,true);Check(fit!=null&&Math.Abs(fit.Iv-.15)<1e-6,"IV roundtrip");Check(Math.Abs(Price(25700,26000,5d/365,.15,true)-Price(25700,26000,5d/365,.15,false)+300)<1e-6,"parity");Check(Risk(500000)==5000&&Risk(2000000)==20000&&Trailing(500, -1000,100000)==300&&Trailing(1000,300,100000)==850,"risk/trail");Check(Allocation(92)==.75m&&Allocation(69)==0,"allocation");Check(MaxShortDelta(89)==.25&&MaxShortDelta(90)==.35&&MaxShortDelta(95)==.45&&MinShortDelta(95)==.10&&MinShortDelta(88)==.10&&MaxShortDelta(88)==.25,"paper delta tiers and fallback");Check(PositiveScenario(.01m)&&!PositiveScenario(0)&&!PositiveScenario(-1),"positive scenario without percentage hurdle");Check(SizeLimit(2000000,75000,10000,100)==26&&SizeLimit(2000000,75000,1000,4)==4&&SizeLimit(2000000,75000,30000,100)==26&&SizeLimit(2000000,75000,3000000,100)==0,"dynamic sizing limits");Check(DeploymentAllowed(1250000,70)&&DeploymentAllowed(1047095.44m,95)&&!DeploymentAllowed(0,95)&&!DeploymentAllowed(1250001,70)&&DeploymentAllowed(2000000,95)&&!DeploymentAllowed(2000001,95)&&!DeploymentAllowed(1250000,69),"soft deployment target and tier ceiling");Check(DailyFloor(1500000)==-15000&&DailyFloor(0)==0,"daily floor");var mdl=new OptionModel(100,0.01,.2,.2,.01,-1,.1);ResearchLeg[] testLegs=[new(1,"NFO:LONG","PE","BUY",50,65,10,11,mdl),new(2,"NFO:SHORT","PE","SELL",100,65,30,31,mdl)];var one=new ResearchCandidate("NIFTY","BullPut",new DateOnly(2026,12,8),95,testLegs,19,2015,1235,PaperRoundTripCost,100);var fourth=one with{ScenarioProfit=1,Legs=[testLegs[0] with{Token=3},testLegs[1]]};
@@ -269,6 +307,25 @@ static class Quant
         Check(PersistentConfidence(Scores(95).Select(x=>x with{EntryCap=0}).ToArray(),Scores(95))==0,"veto cannot be overridden");
         Check(PersistentConfidence(Scores(95,90),Scores(95))==89,"high confidence coverage cap");
         Check(PersistentConfidence(Scores(95),Scores(95))==95&&PersistentConfidence(Scores(95),Scores(65))==0&&PersistentConfidence(Scores(95),Scores(95,100,"Bullish"))==0,"high evidence, weak evidence, regime switch");
+        SignalScore[] StrongDirection(string bias, double direction=85, double setup=64, double cap=100, bool confirmed=true)
+            => [new(bias,setup,[new("test",setup,90,"test")],confirmed,cap,direction),
+                new("Neutral",56,[],true,DirectionScore:70),
+                new(bias=="Bullish"?"Bearish":"Bullish",32,[],true,DirectionScore:32)];
+        var strongBull=StrongDirection("Bullish");
+        var strongBear=StrongDirection("Bearish");
+        Check(PersistentConfidence(strongBull,StrongDirection("Bullish",80,60))==74
+            && PersistentConfidence(strongBear,strongBear)==74,"strong directional entry for either bias at the lowest size tier");
+        Check(PersistentConfidence(strongBull,Scores(90,100,"Bullish"))==74,"same bias can qualify through different paths");
+        Check(PersistentConfidence(strongBull,[])==0 && PersistentConfidence(strongBull,strongBear)==0,
+            "strong directional entry still needs two matching bars");
+        Check(PersistentConfidence(StrongDirection("Bullish",79),strongBull)==0
+            && PersistentConfidence(StrongDirection("Bullish",setup:59),strongBull)==0
+            && PersistentConfidence(StrongDirection("Bullish",cap:0),strongBull)==0
+            && PersistentConfidence(StrongDirection("Bullish",confirmed:false),strongBull)==0,
+            "direction threshold, setup floor, veto and confirmation");
+        Check(PersistentConfidence(StrongDirection("Bullish",cap:72),strongBull)==72
+            && PersistentConfidence([strongBull[0],strongBull[1] with{DirectionScore=76},strongBull[2]],strongBull)==0,
+            "directional ceiling and separation from competing regimes");
         Check(memory.Prior(bar.AddMinutes(10)).Length==0,"missing bar cannot count");memory.Observe(bar.AddMinutes(5),Scores(92));Check(PersistentConfidence(Scores(94),memory.Prior(bar.AddMinutes(5)))==88,"prior remains distinct during revalidation");
         Check(SelectCandidates(ranked).Length==3&&!SelectCandidates(ranked).Any(x=>SameSpread(x,fourth)),"ordinary top-three ranking");
         Check(SelectCandidates(ranked,fourth).Single()==fourth,"exact spread revalidation outside top three");
