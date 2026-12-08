@@ -41,3 +41,14 @@ Freeze the prediction horizon, neutral band, rules, and outcome definitions befo
 Use chronological training and evaluation windows, with whole trading sessions kept together. Keep a final prospective period untouched by rule selection. Compare each view against simple predeclared baselines at the same timestamps, including continuation of the opening move and the unconditional rate of finishing inside the neutral band. Report correct / issued, signals per session, abstentions, uncertainty, net expectancy and drawdown by index and setup. Repeated overlapping observations from one day should be grouped by session when estimating uncertainty.
 
 Treat a measured 70% as provisional when the sample is small. Report the interval alongside the result. Keep unverified setups in shadow evaluation until their sample, precision and coverage support promotion to automatic paper entry. Arming, fresh executable depth, spreads, margin, exposure, daily loss and exit rules remain prerequisites for simulated execution.
+
+### First replay of the proposed directional setup
+
+Run `python research/replay_directional_retest.py PATH_TO_BACKTESTING_FOLDER` on the archived NIFTY minute bars. This isolates the price and retest rule, takes the first qualifying direction per complete regular session, enters at the next minute open, and labels the direction using the 15:10 open. Futures, breadth, analyst views, expiry exclusions and spread execution are outside this price-only experiment.
+
+| NIFTY period | Sessions | Bullish correct / issued | Bearish correct / issued | Combined |
+| --- | ---: | ---: | ---: | ---: |
+| Dec 2024–Nov 2025 | 246 | 35 / 62 | 28 / 55 | 63 / 117 (53.8%) |
+| Dec 2025–Nov 2026 | 245 | 24 / 57 | 32 / 58 | 56 / 115 (48.7%) |
+
+The price setup alone falls below the 70% target. Additional evidence needs its own timestamped comparison before any improvement can be attributed to it.
