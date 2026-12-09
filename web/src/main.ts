@@ -20,7 +20,7 @@ interface Pending {id:string;preview:Position;expires:string}
 interface Closed {position:Position;closedAt:string;reason:string}
 interface State {now:string;entryWindow:boolean;exitDue:boolean;active:Position|null;pending:Pending|null;closed:Closed[];events:unknown[]}
 interface ScorePart {name:string;earned:number;possible:number;evidence:string;available:boolean}
-interface Score {bias:string;directionScore?:number|null;confirmationDetail?:string;entryCap?:number;score:number;parts:ScorePart[];confirmed:boolean;dataCompleteness:number}
+interface Score {bias:string;directionScore?:number|null;confirmationDetail?:string;confirmationSummary?:string|null;entryCap?:number;score:number;parts:ScorePart[];confirmed:boolean;dataCompleteness:number}
 interface ResearchLeg {symbol:string;right:string;side:string;strike:number;lotSize:number;bid:number;ask:number;model:{iv:number;delta:number;gamma:number;thetaDay:number;vegaPoint:number}}
 interface Candidate {lots?:number;index:string;strategy:string;expiry:string;confidence:number;legs:ResearchLeg[];credit:number;maxLoss:number;maxProfit:number;cost:number;scenarioProfit:number;margin:number;stop:number}
 interface ResearchPosition {id:string;opened:string;trade:Candidate;pnl:number;peak:number;floor:number;marked:string;marks:ResearchLeg[];worst:number}

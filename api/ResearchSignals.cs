@@ -1,6 +1,6 @@
 // Paper-only local evidence model; scores are NOT probabilities. No live execution.
 record ScorePart(string Name,double Earned,double Possible,string Evidence,bool Available=true);
-record SignalScore(string Bias,double Score,ScorePart[] Parts,bool Confirmed,double EntryCap=100,double? DirectionScore=null,string ConfirmationDetail=""){public double DataCompleteness=>Parts.Where(p=>p.Available).Sum(p=>p.Possible);}
+record SignalScore(string Bias,double Score,ScorePart[] Parts,bool Confirmed,double EntryCap=100,double? DirectionScore=null,string ConfirmationDetail="",string? ConfirmationSummary=null){public double DataCompleteness=>Parts.Where(p=>p.Available).Sum(p=>p.Possible);}
 record OptionModel(double Forward,double Years,double Iv,double Delta,double Gamma,double ThetaDay,double VegaPoint);
 record ResearchLeg(long Token,string Symbol,string Right,string Side,decimal Strike,int LotSize,decimal Bid,decimal Ask,OptionModel Model);
 record ResearchCandidate(string Index,string Strategy,DateOnly Expiry,double Confidence,ResearchLeg[] Legs,decimal Credit,decimal MaxLoss,decimal MaxProfit,decimal Cost,decimal ScenarioProfit,decimal Margin=0,decimal Stop=0,int Lots=1,double StressAtr=0,decimal? StressLoss=null){public int Quantity=>checked(Legs[0].LotSize*Math.Max(1,Lots));}
@@ -10,7 +10,9 @@ sealed class ConfidenceHistory
 {
     DateTimeOffset? currentBar; SignalScore[] current=[]; SignalScore[] prior=[];
     public SignalScore[] Prior(DateTimeOffset bar)=>currentBar==bar?prior:currentBar.HasValue&&bar-currentBar.Value==TimeSpan.FromMinutes(5)&&bar.Date==currentBar.Value.Date?current:[];
-    public void Observe(DateTimeOffset bar,SignalScore[] scores){if(currentBar.HasValue&&bar<currentBar.Value)return;if(currentBar!=bar){prior=Prior(bar);currentBar=bar;}current=scores;}
+    public void Observe(DateTimeOffset bar,SignalScore[] scores){
+        // An unavailable refresh supplies no new observation. Prior() enforces five-minute adjacency.
+        if(scores.Length==0||currentBar.HasValue&&bar<currentBar.Value)return;if(currentBar!=bar){prior=Prior(bar);currentBar=bar;}current=scores;}
     public void Reset(){currentBar=null;current=[];prior=[];}
 }
 // Price-action zones and traded-volume proxy; not exchange aggressor-side order flow.
@@ -200,6 +202,18 @@ static class Quant
 
         return (0, false);
     }
+    private static bool BalancedAtVwap(Candle[] recent, DateTimeOffset last, double vwap, double live, double atr)
+    {
+        if (atr <= 0 || recent.Length != 6 || Math.Abs(live - vwap) > .65 * atr) return false;
+        for (int i = 0; i < recent.Length; i++)
+        {
+            var bar = recent[i];
+            if (bar.Start.Date != last.Date || bar.Start != last.AddMinutes(5 * (i - 5))
+                || bar.Volume <= 0 || Math.Abs(bar.Close - vwap) > .65 * atr) return false;
+        }
+        return Math.Abs(recent[^1].Close - recent[0].Close) <= .5 * atr;
+    }
+
     public static bool EntryExpiryAllowed(bool indexExpiryToday,DateOnly day,DateOnly expiry)=>!indexExpiryToday&&expiry>day;
     public static IndexAnalysis Analyse(string index,TechnicalSnapshot h,FeedView feed,OiReport? oi=null,CueView[]? cues=null,ResearchCandidate? revalidate=null,SignalScore[]? priorScores=null,ParticipationReport? participation=null){
         var now=Technical.Ist(feed.Now);var day=DateOnly.FromDateTime(now.Date);var options=feed.Quotes.Where(q=>q.Contract.Index==index&&(q.Contract.Right is "CE" or "PE")&&DateOnly.TryParse(q.Contract.Expiry,out var ex)&&ex>day).ToArray();var nearest=options.Select(q=>q.Contract.Expiry).Order().FirstOrDefault();options=options.Where(q=>q.Contract.Expiry==nearest).ToArray();
@@ -271,7 +285,20 @@ static class Quant
         string[] neutralRegimeNames=["ADX","VWAP","Opening range","RSI","Bands","Momentum","Demand/supply zones","Volume pressure"];
         double neutralDirection=Math.Round(100*np.Where(x=>neutralRegimeNames.Contains(x.Name)).Sum(x=>x.Earned)/71,2);
         SignalScore Guard(SignalScore x){var g=MarketGuard.Evaluate(x.Bias,structure,participation,oi);bool allowed=EntryExpiryAllowed(expiryToday,day,expiry);return x with{EntryCap=allowed?g.Ceiling:0,Parts=x.Parts.Append(new ScorePart("Independent entry filter (unweighted)",0,0,(allowed?"":"Expiry-day observation only; entry ceiling 0. Non-expiry guard: ")+g.Detail)).ToArray()};}
-        SignalScore[] scores=[Guard(Direction(true)),Guard(Direction(false)),Guard(new("Neutral",np.Sum(x=>x.Earned),np,inside&&around&&stable&&adx<20&&volOk,DirectionScore:neutralDirection,ConfirmationDetail:$"Inside opening range {inside}; VWAP crossing/distance {around}; bands stable {stable}; ADX <20 {adx<20}; volatility {volOk}"))];
+        bool balanced = BalancedAtVwap(recentFutures, last, vwap, fp, atr);
+        bool vwapConfirmed = around || balanced;
+        var missing = new List<string>();
+        if (!inside) missing.Add("two closes inside the opening range");
+        if (!vwapConfirmed) missing.Add("a VWAP cross near the live price or six closes holding near VWAP");
+        if (!stable) missing.Add("stable Bollinger bands");
+        if (!(adx < 20)) missing.Add("ADX below 20");
+        if (!volOk) missing.Add("VIX and option IV within limits");
+        string neutralSummary = missing.Count > 0 ? "Waiting for " + string.Join(", ", missing) + "."
+            : around ? "Range confirmed by a VWAP cross." : "Range confirmed by six closes holding near VWAP.";
+        var neutral = new SignalScore("Neutral", np.Sum(x => x.Earned), np, missing.Count == 0,
+            DirectionScore: neutralDirection, ConfirmationSummary: neutralSummary,
+            ConfirmationDetail: $"Inside opening range {inside}; VWAP crossing/distance {around}; six-bar VWAP balance {balanced}; bands stable {stable}; ADX <20 {adx<20}; volatility {volOk}");
+        SignalScore[] scores=[Guard(Direction(true)),Guard(Direction(false)),Guard(neutral)];
         if(!EntryExpiryAllowed(expiryToday,day,expiry))return new(index,now,scores,"Expiry-day observation only; no executable candidates. Scores use next available expiry IV/OI. "+string.Join(" | ",scores.Select(x=>$"{x.Bias}: direction {x.DirectionScore:F1}; raw setup {x.Score:F1}; {x.ConfirmationDetail}")),[]);
         var entry=EligibleBias(scores);
         if(entry==null)return new(index,now,scores,"No confirmed eligible bias; raw score, confirmation and independent entry filter: "+string.Join(" | ",scores.Select(x=>$"{x.Bias} direction {x.DirectionScore:F1}, raw setup {x.Score:F1}, confirmed {x.Confirmed}, ceiling {x.EntryCap:F0}: {x.ConfirmationDetail}; {x.Parts[^1].Evidence}")),[]);
@@ -301,7 +328,7 @@ static class Quant
         string diagnostics=$"{top.Bias} direction {top.DirectionScore:F1}, raw {top.Score:F1} ({route} path), entry confidence {entryScore:F1}, entry ceiling {top.EntryCap:F0}; option quotes {options.Length}, fresh/depth/spread pass {options.Count(Depth)}, valid IV {legs.Length}; short delta {minDelta:F2}-{maxDelta:F2}; forward {fwd.Value:F2}, liquid strike range {strikes[0]:F0}-{strikes[^1]:F0}, step {step:F0}; {StrikeDiagnostics("PE")}; {StrikeDiagnostics("CE")}; PE wings {Wings("PE").Count()}, CE wings {Wings("CE").Count()}, ATM PE wings {(top.Bias=="Neutral"&&entryScore>=90?Wings("PE",true).Count():0)}, ATM CE wings {(top.Bias=="Neutral"&&entryScore>=90?Wings("CE",true).Count():0)}; combinations tested {tested}; rejected lot/width {unequal}, credit {creditRejected}, max loss {lossRejected}, max profit {maxProfitRejected}, nonpositive scenario {scenarioRejected}, modeled reward/stress {stressRewardRejected}; best scenario INR (excluding fees) {(bestScenario.HasValue?bestScenario.Value.ToString("F2",System.Globalization.CultureInfo.InvariantCulture):"n/a")}; passed {candidates.Count}";
         return new(index,now,scores,(candidates.Count==0?"No spread passed preliminary risk/scenario filters. ":"Candidates are scenarios, not validated expected returns. ")+diagnostics,SelectCandidates(candidates,revalidate));
     }
-    public static void SelfTest(){AuctionEvidence.SelfTest();MarketGuard.SelfTest();TrendEvidence.SelfTest();void Check(bool x,string s){if(!x)throw new Exception(s);}var p=Price(25700,26000,5d/365,.15,true);var fit=Fit(25700,26000,5d/365,p,true);Check(fit!=null&&Math.Abs(fit.Iv-.15)<1e-6,"IV roundtrip");Check(Math.Abs(Price(25700,26000,5d/365,.15,true)-Price(25700,26000,5d/365,.15,false)+300)<1e-6,"parity");Check(Risk(500000)==5000&&Risk(2000000)==20000&&Trailing(500, -1000,100000)==300&&Trailing(1000,300,100000)==850,"risk/trail");Check(Allocation(92)==.75m&&Allocation(69)==0,"allocation");Check(MaxShortDelta(89)==.25&&MaxShortDelta(90)==.35&&MaxShortDelta(95)==.45&&MinShortDelta(95)==.10&&MinShortDelta(88)==.10&&MaxShortDelta(88)==.25,"paper delta tiers and fallback");Check(PositiveScenario(.01m)&&!PositiveScenario(0)&&!PositiveScenario(-1),"positive scenario without percentage hurdle");Check(SizeLimit(2000000,75000,10000,100)==26&&SizeLimit(2000000,75000,1000,4)==4&&SizeLimit(2000000,75000,30000,100)==26&&SizeLimit(2000000,75000,3000000,100)==0,"dynamic sizing limits");Check(DeploymentAllowed(1250000,70)&&DeploymentAllowed(1047095.44m,95)&&!DeploymentAllowed(0,95)&&!DeploymentAllowed(1250001,70)&&DeploymentAllowed(2000000,95)&&!DeploymentAllowed(2000001,95)&&!DeploymentAllowed(1250000,69),"soft deployment target and tier ceiling");Check(DailyFloor(1500000)==-15000&&DailyFloor(0)==0,"daily floor");var mdl=new OptionModel(100,0.01,.2,.2,.01,-1,.1);ResearchLeg[] testLegs=[new(1,"NFO:LONG","PE","BUY",50,65,10,11,mdl),new(2,"NFO:SHORT","PE","SELL",100,65,30,31,mdl)];var one=new ResearchCandidate("NIFTY","BullPut",new DateOnly(2026,12,8),95,testLegs,19,2015,1235,PaperRoundTripCost,100);var fourth=one with{ScenarioProfit=1,Legs=[testLegs[0] with{Token=3},testLegs[1]]};
+    public static void SelfTest(){NeutralEntrySelfTest.Run();AuctionEvidence.SelfTest();MarketGuard.SelfTest();TrendEvidence.SelfTest();void Check(bool x,string s){if(!x)throw new Exception(s);}var p=Price(25700,26000,5d/365,.15,true);var fit=Fit(25700,26000,5d/365,p,true);Check(fit!=null&&Math.Abs(fit.Iv-.15)<1e-6,"IV roundtrip");Check(Math.Abs(Price(25700,26000,5d/365,.15,true)-Price(25700,26000,5d/365,.15,false)+300)<1e-6,"parity");Check(Risk(500000)==5000&&Risk(2000000)==20000&&Trailing(500, -1000,100000)==300&&Trailing(1000,300,100000)==850,"risk/trail");Check(Allocation(92)==.75m&&Allocation(69)==0,"allocation");Check(MaxShortDelta(89)==.25&&MaxShortDelta(90)==.35&&MaxShortDelta(95)==.45&&MinShortDelta(95)==.10&&MinShortDelta(88)==.10&&MaxShortDelta(88)==.25,"paper delta tiers and fallback");Check(PositiveScenario(.01m)&&!PositiveScenario(0)&&!PositiveScenario(-1),"positive scenario without percentage hurdle");Check(SizeLimit(2000000,75000,10000,100)==26&&SizeLimit(2000000,75000,1000,4)==4&&SizeLimit(2000000,75000,30000,100)==26&&SizeLimit(2000000,75000,3000000,100)==0,"dynamic sizing limits");Check(DeploymentAllowed(1250000,70)&&DeploymentAllowed(1047095.44m,95)&&!DeploymentAllowed(0,95)&&!DeploymentAllowed(1250001,70)&&DeploymentAllowed(2000000,95)&&!DeploymentAllowed(2000001,95)&&!DeploymentAllowed(1250000,69),"soft deployment target and tier ceiling");Check(DailyFloor(1500000)==-15000&&DailyFloor(0)==0,"daily floor");var mdl=new OptionModel(100,0.01,.2,.2,.01,-1,.1);ResearchLeg[] testLegs=[new(1,"NFO:LONG","PE","BUY",50,65,10,11,mdl),new(2,"NFO:SHORT","PE","SELL",100,65,30,31,mdl)];var one=new ResearchCandidate("NIFTY","BullPut",new DateOnly(2026,12,8),95,testLegs,19,2015,1235,PaperRoundTripCost,100);var fourth=one with{ScenarioProfit=1,Legs=[testLegs[0] with{Token=3},testLegs[1]]};
         ResearchCandidate[] ranked=[one with{ScenarioProfit=400},one with{ScenarioProfit=300},one with{ScenarioProfit=200},fourth];
         Check(Math.Abs(Fade(19.9,18,28)-Fade(20.1,18,28))<.021,"ADX no threshold cliff");
         Check(Fade(28,18,28)==0&&Fade(18,18,28)==1&&Band(50,32,43,57,68)==1&&Band(70,32,43,57,68)==0,"graded evidence bounds");
@@ -324,10 +351,20 @@ static class Quant
                 nifty[2] with { Bias = other }], []) == 74, "early entry applies to both directional regimes");
         }
         var bar=new DateTimeOffset(2026,12,7,10,0,0,Technical.Offset);var memory=new ConfidenceHistory();
+        var flat = Enumerable.Range(0,6).Select(i => new Candle(bar.AddMinutes((i-5)*5),101,103,100,102,50)).ToArray();
+        Check(BalancedAtVwap(flat,bar,100,103,10), "one-sided tight range near VWAP confirms");
+        Check(!BalancedAtVwap(flat,bar,100,107,10)
+            && !BalancedAtVwap([..flat[..5],flat[5] with {Close=94}],bar,100,101,10)
+            && !BalancedAtVwap([flat[0] with {Start=flat[0].Start.AddMinutes(-5)},..flat[1..]],bar,100,101,10)
+            && !BalancedAtVwap([..flat[..5],flat[5] with {Volume=0}],bar,100,101,10),
+            "live departure, directional drift, gaps and missing volume block balance");
         Check(EligibleBias(Scores(58).Select(x=>x with{DirectionScore=100}).ToArray())==null,"direction strength cannot authorize entry");
         Check(PersistentConfidence(Scores(95),memory.Prior(bar))==0,"first observation cannot enter");memory.Observe(bar,Scores(88));
         Check(PersistentConfidence(Scores(95),memory.Prior(bar))==0,"same bar cannot count twice");
-        Check(PersistentConfidence(Scores(95),memory.Prior(bar.AddMinutes(5)))==88,"conservative two-bar score");
+        memory.Observe(bar,[]);
+        Check(PersistentConfidence(Scores(95),memory.Prior(bar.AddMinutes(5)))==88,"unavailable same-bar refresh preserves the scored observation");
+        memory.Observe(bar.AddMinutes(5),[]);
+        Check(memory.Prior(bar.AddMinutes(10)).Length==0,"unavailable following bar cannot bridge a gap");
         Check(PersistentConfidence(Scores(95).Select(x=>x with{EntryCap=79}).ToArray(),Scores(95))==79,"independent ceiling across persistence");
         Check(PersistentConfidence(Scores(95).Select(x=>x with{EntryCap=0}).ToArray(),Scores(95))==0,"veto cannot be overridden");
         Check(PersistentConfidence(Scores(95,90),Scores(95))==89,"high confidence coverage cap");
