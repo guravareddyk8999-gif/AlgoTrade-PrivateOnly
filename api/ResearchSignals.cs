@@ -184,14 +184,21 @@ static class Quant
         return new(direction, Math.Min(74, direction.EntryCap), true);
     }
 
-    public static double PersistentConfidence(SignalScore[] current, SignalScore[] prior)
+    private static (double Confidence, bool Early) EntryConfidence(EntrySignal current, EntrySignal? prior)
     {
-        var a = EligibleBias(current);
-        var b = EligibleBias(prior);
-        if (a == null || b == null || a.Signal.Bias != b.Signal.Bias) return 0;
+        var signal = current.Signal;
+        if (prior != null)
+        {
+            if (prior.Signal.Bias != signal.Bias) return (0, false);
+            double coverageCeiling = Math.Min(signal.DataCompleteness, prior.Signal.DataCompleteness) < 95 ? 89 : 100;
+            return (Math.Min(Math.Min(current.Confidence, prior.Confidence), coverageCeiling), false);
+        }
 
-        double coverageCeiling = Math.Min(a.Signal.DataCompleteness, b.Signal.DataCompleteness) < 95 ? 89 : 100;
-        return Math.Min(Math.Min(a.Confidence, b.Confidence), coverageCeiling);
+        // A confirmed standard setup already incorporates multiple completed candles.
+        if (!current.Directional && signal.DirectionScore >= 90 && signal.Score >= 75 && signal.EntryCap >= 89)
+            return (74, true);
+
+        return (0, false);
     }
     public static bool EntryExpiryAllowed(bool indexExpiryToday,DateOnly day,DateOnly expiry)=>!indexExpiryToday&&expiry>day;
     public static IndexAnalysis Analyse(string index,TechnicalSnapshot h,FeedView feed,OiReport? oi=null,CueView[]? cues=null,ResearchCandidate? revalidate=null,SignalScore[]? priorScores=null,ParticipationReport? participation=null){
@@ -270,8 +277,9 @@ static class Quant
         if(entry==null)return new(index,now,scores,"No confirmed eligible bias; raw score, confirmation and independent entry filter: "+string.Join(" | ",scores.Select(x=>$"{x.Bias} direction {x.DirectionScore:F1}, raw setup {x.Score:F1}, confirmed {x.Confirmed}, ceiling {x.EntryCap:F0}: {x.ConfirmationDetail}; {x.Parts[^1].Evidence}")),[]);
         var top=entry.Signal;
         string route=entry.Directional?"strong directional":"standard";
-        double entryScore=PersistentConfidence(scores,priorScores??[]);
-        if(entryScore<70)return new(index,now,scores,$"{top.Bias} direction {top.DirectionScore:F1}, raw {top.Score:F1} ({route} path); waiting for the same eligible bias on two consecutive completed 5-minute bars. Current entry ceiling {top.EntryCap:F0}.",[]);
+        var (entryScore, early) = EntryConfidence(entry, EligibleBias(priorScores ?? []));
+        if (early) route = "early standard, lowest sizing tier";
+        if(entryScore<70)return new(index,now,scores,$"{top.Bias} direction {top.DirectionScore:F1}, raw {top.Score:F1} ({route} path); waiting for another completed 5-minute bar with the same eligible bias. Current entry ceiling {top.EntryCap:F0}.",[]);
         double minDelta=MinShortDelta(entryScore), maxDelta=MaxShortDelta(entryScore);
         var candidates=new List<ResearchCandidate>();
         int tested=0,unequal=0,creditRejected=0,lossRejected=0,maxProfitRejected=0,scenarioRejected=0,stressRewardRejected=0;
@@ -290,7 +298,7 @@ static class Quant
             var nearest=side.OrderBy(l=>Math.Max(0,Math.Max(minDelta-Math.Abs(l.Model.Delta),Math.Abs(l.Model.Delta)-maxDelta))).ThenBy(l=>Math.Abs(Math.Abs(l.Model.Delta)-(minDelta+maxDelta)/2)).Take(3).Select(l=>$"{l.Strike:F0}@{Math.Abs(l.Model.Delta):F3}");
             return $"{right} short strikes in band {eligible.Length}, shorts with hedge {wings.Select(w=>w[1].Token).Distinct().Count()}, nearest strikes(abs delta) [{string.Join(", ",nearest)}]";
         }
-        string diagnostics=$"{top.Bias} direction {top.DirectionScore:F1}, raw {top.Score:F1} ({route} path), persistent entry confidence {entryScore:F1}, entry ceiling {top.EntryCap:F0}; option quotes {options.Length}, fresh/depth/spread pass {options.Count(Depth)}, valid IV {legs.Length}; short delta {minDelta:F2}-{maxDelta:F2}; forward {fwd.Value:F2}, liquid strike range {strikes[0]:F0}-{strikes[^1]:F0}, step {step:F0}; {StrikeDiagnostics("PE")}; {StrikeDiagnostics("CE")}; PE wings {Wings("PE").Count()}, CE wings {Wings("CE").Count()}, ATM PE wings {(top.Bias=="Neutral"&&entryScore>=90?Wings("PE",true).Count():0)}, ATM CE wings {(top.Bias=="Neutral"&&entryScore>=90?Wings("CE",true).Count():0)}; combinations tested {tested}; rejected lot/width {unequal}, credit {creditRejected}, max loss {lossRejected}, max profit {maxProfitRejected}, nonpositive scenario {scenarioRejected}, modeled reward/stress {stressRewardRejected}; best scenario INR (excluding fees) {(bestScenario.HasValue?bestScenario.Value.ToString("F2",System.Globalization.CultureInfo.InvariantCulture):"n/a")}; passed {candidates.Count}";
+        string diagnostics=$"{top.Bias} direction {top.DirectionScore:F1}, raw {top.Score:F1} ({route} path), entry confidence {entryScore:F1}, entry ceiling {top.EntryCap:F0}; option quotes {options.Length}, fresh/depth/spread pass {options.Count(Depth)}, valid IV {legs.Length}; short delta {minDelta:F2}-{maxDelta:F2}; forward {fwd.Value:F2}, liquid strike range {strikes[0]:F0}-{strikes[^1]:F0}, step {step:F0}; {StrikeDiagnostics("PE")}; {StrikeDiagnostics("CE")}; PE wings {Wings("PE").Count()}, CE wings {Wings("CE").Count()}, ATM PE wings {(top.Bias=="Neutral"&&entryScore>=90?Wings("PE",true).Count():0)}, ATM CE wings {(top.Bias=="Neutral"&&entryScore>=90?Wings("CE",true).Count():0)}; combinations tested {tested}; rejected lot/width {unequal}, credit {creditRejected}, max loss {lossRejected}, max profit {maxProfitRejected}, nonpositive scenario {scenarioRejected}, modeled reward/stress {stressRewardRejected}; best scenario INR (excluding fees) {(bestScenario.HasValue?bestScenario.Value.ToString("F2",System.Globalization.CultureInfo.InvariantCulture):"n/a")}; passed {candidates.Count}";
         return new(index,now,scores,(candidates.Count==0?"No spread passed preliminary risk/scenario filters. ":"Candidates are scenarios, not validated expected returns. ")+diagnostics,SelectCandidates(candidates,revalidate));
     }
     public static void SelfTest(){AuctionEvidence.SelfTest();MarketGuard.SelfTest();TrendEvidence.SelfTest();void Check(bool x,string s){if(!x)throw new Exception(s);}var p=Price(25700,26000,5d/365,.15,true);var fit=Fit(25700,26000,5d/365,p,true);Check(fit!=null&&Math.Abs(fit.Iv-.15)<1e-6,"IV roundtrip");Check(Math.Abs(Price(25700,26000,5d/365,.15,true)-Price(25700,26000,5d/365,.15,false)+300)<1e-6,"parity");Check(Risk(500000)==5000&&Risk(2000000)==20000&&Trailing(500, -1000,100000)==300&&Trailing(1000,300,100000)==850,"risk/trail");Check(Allocation(92)==.75m&&Allocation(69)==0,"allocation");Check(MaxShortDelta(89)==.25&&MaxShortDelta(90)==.35&&MaxShortDelta(95)==.45&&MinShortDelta(95)==.10&&MinShortDelta(88)==.10&&MaxShortDelta(88)==.25,"paper delta tiers and fallback");Check(PositiveScenario(.01m)&&!PositiveScenario(0)&&!PositiveScenario(-1),"positive scenario without percentage hurdle");Check(SizeLimit(2000000,75000,10000,100)==26&&SizeLimit(2000000,75000,1000,4)==4&&SizeLimit(2000000,75000,30000,100)==26&&SizeLimit(2000000,75000,3000000,100)==0,"dynamic sizing limits");Check(DeploymentAllowed(1250000,70)&&DeploymentAllowed(1047095.44m,95)&&!DeploymentAllowed(0,95)&&!DeploymentAllowed(1250001,70)&&DeploymentAllowed(2000000,95)&&!DeploymentAllowed(2000001,95)&&!DeploymentAllowed(1250000,69),"soft deployment target and tier ceiling");Check(DailyFloor(1500000)==-15000&&DailyFloor(0)==0,"daily floor");var mdl=new OptionModel(100,0.01,.2,.2,.01,-1,.1);ResearchLeg[] testLegs=[new(1,"NFO:LONG","PE","BUY",50,65,10,11,mdl),new(2,"NFO:SHORT","PE","SELL",100,65,30,31,mdl)];var one=new ResearchCandidate("NIFTY","BullPut",new DateOnly(2026,12,8),95,testLegs,19,2015,1235,PaperRoundTripCost,100);var fourth=one with{ScenarioProfit=1,Legs=[testLegs[0] with{Token=3},testLegs[1]]};
@@ -298,6 +306,23 @@ static class Quant
         Check(Math.Abs(Fade(19.9,18,28)-Fade(20.1,18,28))<.021,"ADX no threshold cliff");
         Check(Fade(28,18,28)==0&&Fade(18,18,28)==1&&Band(50,32,43,57,68)==1&&Band(70,32,43,57,68)==0,"graded evidence bounds");
         SignalScore[] Scores(double n,double completeness=100,string bias="Neutral")=>[new(bias,n,[new("test",n,completeness,"test")],true),new(bias=="Neutral"?"Bullish":"Neutral",40,[],true),new("Bearish",30,[],true)];
+        double PersistentConfidence(SignalScore[] current, SignalScore[] prior) =>
+            EligibleBias(current) is {} entry ? EntryConfidence(entry, EligibleBias(prior)).Confidence : 0;
+        var nifty = Scores(79.2);
+        nifty[0] = nifty[0] with { DirectionScore = 91.9, EntryCap = 89 };
+        Check(EntryConfidence(EligibleBias(nifty)!, null) == (74, true), "reported NIFTY setup can search spreads immediately");
+        Check(EntryConfidence(EligibleBias(nifty)!, EligibleBias(nifty)) == (79.2, false), "two qualifying bars use normal sizing");
+        Check(PersistentConfidence(nifty, Scores(95,100,"Bullish")) == 0, "eligible opposing bias requires a second bar");
+        foreach (var weaker in new[] { nifty[0] with { DirectionScore = 89.9 }, nifty[0] with { Score = 74.9 },
+            nifty[0] with { EntryCap = 79 }, nifty[0] with { Confirmed = false }, nifty[0] with { EntryCap = 0 } })
+            Check(PersistentConfidence([weaker, nifty[1], nifty[2]], []) == 0, "early entry floors and veto");
+        Check(PersistentConfidence([nifty[0], nifty[1] with { Score = 60 }, nifty[2]], []) == 0, "early entry requires standard lead");
+        foreach (string bias in new[] { "Bullish", "Bearish" })
+        {
+            var other = bias == "Bullish" ? "Bearish" : "Bullish";
+            Check(PersistentConfidence([nifty[0] with { Bias = bias }, nifty[1] with { Bias = "Neutral" },
+                nifty[2] with { Bias = other }], []) == 74, "early entry applies to both directional regimes");
+        }
         var bar=new DateTimeOffset(2026,12,7,10,0,0,Technical.Offset);var memory=new ConfidenceHistory();
         Check(EligibleBias(Scores(58).Select(x=>x with{DirectionScore=100}).ToArray())==null,"direction strength cannot authorize entry");
         Check(PersistentConfidence(Scores(95),memory.Prior(bar))==0,"first observation cannot enter");memory.Observe(bar,Scores(88));
