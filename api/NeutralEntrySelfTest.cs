@@ -44,6 +44,27 @@ static class NeutralEntrySelfTest
             throw new Exception("Balanced range should produce a first-bar condor. " + analysis.Note);
         if (Quant.Analyse("NIFTY", snapshot, feed, revalidate: condor).Candidates.Length != 1)
             throw new Exception("Balanced-range condor failed exact spread revalidation.");
+        if (analysis.Candidates.SelectMany(c => c.Legs).Any(l => l.Side == "SELL" && Math.Abs(l.Model.Delta) > .15))
+            throw new Exception("A passing original band must retain priority.");
+
+        // Make the original shorts unavailable, retaining the surrounding hedge strikes.
+        bool InOriginalBand(FeedQuote q)
+        {
+            if (q.Contract.Strike is not {} strike) return false;
+            var model = Quant.Fit(spot, (double)strike, years, (double)q.Tick!.Ltp, q.Contract.Right == "CE");
+            return model != null && Math.Abs(model.Delta) is >= .10 and <= .15;
+        }
+        var sparse = feed with { Quotes = quotes.Where(q => !InOriginalBand(q)).ToArray() };
+        var expanded = Quant.Analyse("NIFTY", snapshot, sparse);
+        var alternative = expanded.Candidates.FirstOrDefault();
+        if (alternative == null || alternative.Strategy != "IronCondor" || alternative.Confidence != condor.Confidence)
+            throw new Exception("Expected a wider-band condor at the original sizing tier. " + expanded.Note);
+        var shortDeltas = alternative.Legs.Where(l => l.Side == "SELL").Select(l => Math.Abs(l.Model.Delta)).ToArray();
+        if (shortDeltas.Any(d => d < .10 || d > .20) || !shortDeltas.Any(d => d > .15)
+            || alternative.StressLoss == null || alternative.ScenarioProfit < .05m * alternative.StressLoss)
+            throw new Exception("Extended condor must satisfy delta and scenario limits.");
+        if (Quant.Analyse("NIFTY", snapshot, feed, revalidate: alternative).Candidates.Length != 1)
+            throw new Exception("Wider condor should revalidate when original-band liquidity returns.");
         var blocked = Quant.Analyse("NIFTY", snapshot, feed with { Expiring = ["NIFTY"] });
         if (blocked.Candidates.Length != 0) throw new Exception("Expiry veto must apply to the balanced range.");
         Console.WriteLine("Synthetic neutral scan and spread revalidation passed.");

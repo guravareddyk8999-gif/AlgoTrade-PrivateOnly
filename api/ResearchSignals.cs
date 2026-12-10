@@ -319,13 +319,43 @@ static class Quant
             double move=top.Bias=="Bullish"?atr*.5:top.Bias=="Bearish"?-atr*.5:0;double dt=Math.Max(0,(new TimeSpan(15,10,0)-now.TimeOfDay).TotalDays)/365;
             double close=l.Sum(x=>{double p=Price(fwd.Value+move,(double)x.Strike,Math.Max(0,years-dt),x.Model.Iv,x.Right=="CE");double half=(double)(x.Ask-x.Bid)/2;return x.Side=="SELL"?p+half:-Math.Max(0,p-half);});decimal scenario=(credit-(decimal)close)*l[0].LotSize-cost;if(!bestScenario.HasValue||scenario>bestScenario.Value)bestScenario=scenario;if(!PositiveScenario(scenario)){scenarioRejected++;return;}var candidate=new ResearchCandidate(index,strategy,expiry,entryScore,l,credit,maxLoss,maxProfit,cost,scenario,StressAtr:atr);var stress=MarketGuard.StressLoss(candidate);
             if(!stress.HasValue||scenario<.05m*stress.Value){stressRewardRejected++;return;}candidates.Add(candidate with{StressLoss=stress});}
-        if(top.Bias=="Bullish")foreach(var p in Wings("PE"))Add("BullPut",p);else if(top.Bias=="Bearish")foreach(var p in Wings("CE"))Add("BearCall",p);else{foreach(var p in Wings("PE"))foreach(var q in Wings("CE"))if(p[1].Strike<q[1].Strike)Add("IronCondor",p.Concat(q).ToArray());if(entryScore>=90)foreach(var p in Wings("PE",true))foreach(var q in Wings("CE",true))if(p[1].Strike==q[1].Strike)Add("IronButterfly",p.Concat(q).ToArray());}
+        void SearchCondors(double previousLimit = 0)
+        {
+            var calls = Wings("CE").ToArray();
+            foreach (var put in Wings("PE"))
+                foreach (var call in calls)
+                {
+                    if (put[1].Strike >= call[1].Strike) continue;
+                    if (Math.Max(Math.Abs(put[1].Model.Delta), Math.Abs(call[1].Model.Delta)) <= previousLimit) continue;
+                    Add("IronCondor", [..put, ..call]);
+                }
+        }
+        string searchNote = "";
+        if (top.Bias == "Bullish") foreach (var put in Wings("PE")) Add("BullPut", put);
+        else if (top.Bias == "Bearish") foreach (var call in Wings("CE")) Add("BearCall", call);
+        else
+        {
+            SearchCondors();
+            // A fresh scan prefers the original band. Revalidate an offered spread independently of ranking.
+            if (maxDelta == .15 && (candidates.Count == 0 || revalidate?.Strategy == "IronCondor"))
+            {
+                double previousLimit = maxDelta;
+                maxDelta = .20;
+                int initialCount = candidates.Count;
+                SearchCondors(previousLimit);
+                searchNote = $"extended condor search: {initialCount} passed at delta <=0.15, {candidates.Count - initialCount} additional passed up to 0.20; ";
+            }
+            if (entryScore >= 90)
+                foreach (var put in Wings("PE", true))
+                    foreach (var call in Wings("CE", true))
+                        if (put[1].Strike == call[1].Strike) Add("IronButterfly", [..put, ..call]);
+        }
         string StrikeDiagnostics(string right){
             var side=legs.Where(l=>l.Right==right).ToArray();var eligible=Shorts(right).ToArray();var wings=Wings(right).ToArray();
             var nearest=side.OrderBy(l=>Math.Max(0,Math.Max(minDelta-Math.Abs(l.Model.Delta),Math.Abs(l.Model.Delta)-maxDelta))).ThenBy(l=>Math.Abs(Math.Abs(l.Model.Delta)-(minDelta+maxDelta)/2)).Take(3).Select(l=>$"{l.Strike:F0}@{Math.Abs(l.Model.Delta):F3}");
             return $"{right} short strikes in band {eligible.Length}, shorts with hedge {wings.Select(w=>w[1].Token).Distinct().Count()}, nearest strikes(abs delta) [{string.Join(", ",nearest)}]";
         }
-        string diagnostics=$"{top.Bias} direction {top.DirectionScore:F1}, raw {top.Score:F1} ({route} path), entry confidence {entryScore:F1}, entry ceiling {top.EntryCap:F0}; option quotes {options.Length}, fresh/depth/spread pass {options.Count(Depth)}, valid IV {legs.Length}; short delta {minDelta:F2}-{maxDelta:F2}; forward {fwd.Value:F2}, liquid strike range {strikes[0]:F0}-{strikes[^1]:F0}, step {step:F0}; {StrikeDiagnostics("PE")}; {StrikeDiagnostics("CE")}; PE wings {Wings("PE").Count()}, CE wings {Wings("CE").Count()}, ATM PE wings {(top.Bias=="Neutral"&&entryScore>=90?Wings("PE",true).Count():0)}, ATM CE wings {(top.Bias=="Neutral"&&entryScore>=90?Wings("CE",true).Count():0)}; combinations tested {tested}; rejected lot/width {unequal}, credit {creditRejected}, max loss {lossRejected}, max profit {maxProfitRejected}, nonpositive scenario {scenarioRejected}, modeled reward/stress {stressRewardRejected}; best scenario INR (excluding fees) {(bestScenario.HasValue?bestScenario.Value.ToString("F2",System.Globalization.CultureInfo.InvariantCulture):"n/a")}; passed {candidates.Count}";
+        string diagnostics=$"{top.Bias} direction {top.DirectionScore:F1}, raw {top.Score:F1} ({route} path), entry confidence {entryScore:F1}, entry ceiling {top.EntryCap:F0}; option quotes {options.Length}, fresh/depth/spread pass {options.Count(Depth)}, valid IV {legs.Length}; {searchNote}short delta {minDelta:F2}-{maxDelta:F2}; forward {fwd.Value:F2}, liquid strike range {strikes[0]:F0}-{strikes[^1]:F0}, step {step:F0}; {StrikeDiagnostics("PE")}; {StrikeDiagnostics("CE")}; PE wings {Wings("PE").Count()}, CE wings {Wings("CE").Count()}, ATM PE wings {(top.Bias=="Neutral"&&entryScore>=90?Wings("PE",true).Count():0)}, ATM CE wings {(top.Bias=="Neutral"&&entryScore>=90?Wings("CE",true).Count():0)}; combinations tested {tested}; rejected lot/width {unequal}, credit {creditRejected}, max loss {lossRejected}, max profit {maxProfitRejected}, nonpositive scenario {scenarioRejected}, modeled reward/stress {stressRewardRejected}; best scenario INR (excluding fees) {(bestScenario.HasValue?bestScenario.Value.ToString("F2",System.Globalization.CultureInfo.InvariantCulture):"n/a")}; passed {candidates.Count}";
         return new(index,now,scores,(candidates.Count==0?"No spread passed preliminary risk/scenario filters. ":"Candidates are scenarios, not validated expected returns. ")+diagnostics,SelectCandidates(candidates,revalidate));
     }
     public static void SelfTest(){NeutralEntrySelfTest.Run();AuctionEvidence.SelfTest();MarketGuard.SelfTest();TrendEvidence.SelfTest();void Check(bool x,string s){if(!x)throw new Exception(s);}var p=Price(25700,26000,5d/365,.15,true);var fit=Fit(25700,26000,5d/365,p,true);Check(fit!=null&&Math.Abs(fit.Iv-.15)<1e-6,"IV roundtrip");Check(Math.Abs(Price(25700,26000,5d/365,.15,true)-Price(25700,26000,5d/365,.15,false)+300)<1e-6,"parity");Check(Risk(500000)==5000&&Risk(2000000)==20000&&Trailing(500, -1000,100000)==300&&Trailing(1000,300,100000)==850,"risk/trail");Check(Allocation(92)==.75m&&Allocation(69)==0,"allocation");Check(MaxShortDelta(89)==.25&&MaxShortDelta(90)==.35&&MaxShortDelta(95)==.45&&MinShortDelta(95)==.10&&MinShortDelta(88)==.10&&MaxShortDelta(88)==.25,"paper delta tiers and fallback");Check(PositiveScenario(.01m)&&!PositiveScenario(0)&&!PositiveScenario(-1),"positive scenario without percentage hurdle");Check(SizeLimit(2000000,75000,10000,100)==26&&SizeLimit(2000000,75000,1000,4)==4&&SizeLimit(2000000,75000,30000,100)==26&&SizeLimit(2000000,75000,3000000,100)==0,"dynamic sizing limits");Check(DeploymentAllowed(1250000,70)&&DeploymentAllowed(1047095.44m,95)&&!DeploymentAllowed(0,95)&&!DeploymentAllowed(1250001,70)&&DeploymentAllowed(2000000,95)&&!DeploymentAllowed(2000001,95)&&!DeploymentAllowed(1250000,69),"soft deployment target and tier ceiling");Check(DailyFloor(1500000)==-15000&&DailyFloor(0)==0,"daily floor");var mdl=new OptionModel(100,0.01,.2,.2,.01,-1,.1);ResearchLeg[] testLegs=[new(1,"NFO:LONG","PE","BUY",50,65,10,11,mdl),new(2,"NFO:SHORT","PE","SELL",100,65,30,31,mdl)];var one=new ResearchCandidate("NIFTY","BullPut",new DateOnly(2026,12,8),95,testLegs,19,2015,1235,PaperRoundTripCost,100);var fourth=one with{ScenarioProfit=1,Legs=[testLegs[0] with{Token=3},testLegs[1]]};

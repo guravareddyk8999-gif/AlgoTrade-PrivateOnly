@@ -11,7 +11,7 @@
         {{item.label}}
       </button>
     </nav>
-    <div class="sidebar-footer"><span>V7.3.19</span><span>Paper trading</span></div>
+    <div class="sidebar-footer"><span>V7.3.20</span><span>Paper trading</span></div>
   </aside>
 
   <main>
@@ -52,6 +52,7 @@
 <details class="entry-rules"><summary>How paper entries qualify</summary>
 <p><strong>Early entry.</strong> A confirmed bullish, bearish or neutral setup can reach spread selection on the first qualifying 5-minute bar. It needs a direction or regime score of 90+, a raw setup score of 75+, a raw lead of 20+ over both alternatives, and an entry ceiling of 89+. An eligible opposing bias on the previous bar requires a second bar. Early entries use the lowest sizing tier.</p>
 <p><strong>Neutral confirmation.</strong> A range can qualify when futures cross VWAP or hold close to it. For the second route, all six completed 5-minute closes and the live price must be within 0.65 ATR of session VWAP. The first and last closes must be within 0.5 ATR of each other. Opening range, bands, ADX and volatility checks still apply.</p>
+<p><strong>Iron condor strikes.</strong> Below entry confidence 80, the engine first searches short strikes with absolute delta from 0.10 to 0.15. If no spread passes the preliminary checks, it also tries nearby strikes up to 0.20. Each spread must earn at least 5% of its modeled stress loss in the flat-market scenario and pass execution checks before paper entry.</p>
 <p><strong>Two-bar entry.</strong> Other setups need the same eligible bias on two consecutive completed bars. The standard route requires a confirmed raw score of 70+ and a 20-point lead. A confirmed bullish or bearish setup can also qualify with direction 80+, raw score 60+ and a 10-point direction lead at the lowest sizing tier. Market and spread risk checks apply to every route.</p>
 </details>
 <label class="check"><input type="checkbox" [(ngModel)]="sessionConfirmed"> I checked today is a normal trading session and major economic events do not prohibit trading.</label>
