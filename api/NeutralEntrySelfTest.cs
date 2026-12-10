@@ -65,6 +65,27 @@ static class NeutralEntrySelfTest
             throw new Exception("Extended condor must satisfy delta and scenario limits.");
         if (Quant.Analyse("NIFTY", snapshot, feed, revalidate: alternative).Candidates.Length != 1)
             throw new Exception("Wider condor should revalidate when original-band liquidity returns.");
+        // Earlier trading lifts session VWAP by 2.08 ATR; recent prices have settled below it.
+        var displacedBars = bars.Select((b, i) => i < 8
+            ? b with { Open=b.Open+136.5, High=b.High+136.5, Low=b.Low+136.5, Close=b.Close+136.5 }
+            : i >= bars.Length-3 ? b with { High=spot+5, Low=spot-5 } : b).ToArray();
+        var displaced = snapshot with { FutureVwap=spot+2.08*atr, FutureFive=displacedBars, TimeMatchedRvol=.42 };
+        var breadth = new ParticipationReport(24,24,24,7,7,10,6,1,1,8,15,now,"Synthetic");
+        var sentiment = new SentimentService();
+        sentiment.Publish(new("gift",0,now,"Synthetic"),now);
+        var cues = sentiment.Capture(now);
+        var local = Quant.Analyse("NIFTY", displaced, feed, cues:cues, participation:breadth);
+        var rangeSignal = local.Scores.Single(s => s.Bias == "Neutral");
+        var localCondor = local.Candidates.FirstOrDefault();
+        if (!rangeSignal.LocalRangeBalanced || rangeSignal.DirectionScore >= 90 || localCondor?.Strategy != "IronCondor"
+            || localCondor.Confidence != 74)
+            throw new Exception("Three-bar local range should reach first-bar spread selection. " + local.Note);
+        if (Quant.Analyse("NIFTY", displaced, feed, cues:cues, participation:breadth, revalidate:localCondor).Candidates.Length != 1)
+            throw new Exception("Local range condor should pass exact spread revalidation.");
+        var escaped = feed with { Quotes=quotes.Select(q => q.Contract.Symbol=="future"
+            ? q with { Tick=q.Tick! with { Ltp=(decimal)spot+9 } } : q).ToArray() };
+        if (Quant.Analyse("NIFTY", displaced, escaped, cues:cues, participation:breadth, revalidate:localCondor).Candidates.Length != 0)
+            throw new Exception("Quote outside the local range must invalidate the offered condor.");
         var blocked = Quant.Analyse("NIFTY", snapshot, feed with { Expiring = ["NIFTY"] });
         if (blocked.Candidates.Length != 0) throw new Exception("Expiry veto must apply to the balanced range.");
         Console.WriteLine("Synthetic neutral scan and spread revalidation passed.");

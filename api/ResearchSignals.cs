@@ -1,6 +1,6 @@
 // Paper-only local evidence model; scores are NOT probabilities. No live execution.
 record ScorePart(string Name,double Earned,double Possible,string Evidence,bool Available=true);
-record SignalScore(string Bias,double Score,ScorePart[] Parts,bool Confirmed,double EntryCap=100,double? DirectionScore=null,string ConfirmationDetail="",string? ConfirmationSummary=null){public double DataCompleteness=>Parts.Where(p=>p.Available).Sum(p=>p.Possible);}
+record SignalScore(string Bias,double Score,ScorePart[] Parts,bool Confirmed,double EntryCap=100,double? DirectionScore=null,string ConfirmationDetail="",string? ConfirmationSummary=null,bool LocalRangeBalanced=false){public double DataCompleteness=>Parts.Where(p=>p.Available).Sum(p=>p.Possible);}
 record OptionModel(double Forward,double Years,double Iv,double Delta,double Gamma,double ThetaDay,double VegaPoint);
 record ResearchLeg(long Token,string Symbol,string Right,string Side,decimal Strike,int LotSize,decimal Bid,decimal Ask,OptionModel Model);
 record ResearchCandidate(string Index,string Strategy,DateOnly Expiry,double Confidence,ResearchLeg[] Legs,decimal Credit,decimal MaxLoss,decimal MaxProfit,decimal Cost,decimal ScenarioProfit,decimal Margin=0,decimal Stop=0,int Lots=1,double StressAtr=0,decimal? StressLoss=null){public int Quantity=>checked(Legs[0].LotSize*Math.Max(1,Lots));}
@@ -197,21 +197,32 @@ static class Quant
         }
 
         // A confirmed standard setup already incorporates multiple completed candles.
-        if (!current.Directional && signal.DirectionScore >= 90 && signal.Score >= 75 && signal.EntryCap >= 89)
+        bool clearLocalRange = signal.Bias == "Neutral" && signal.LocalRangeBalanced
+            && signal.EntryCap == 100 && signal.DirectionScore >= 75;
+        if (!current.Directional && (signal.DirectionScore >= 90 || clearLocalRange) && signal.Score >= 75 && signal.EntryCap >= 89)
             return (74, true);
 
         return (0, false);
     }
     private static bool BalancedAtVwap(Candle[] recent, DateTimeOffset last, double vwap, double live, double atr)
     {
-        if (atr <= 0 || recent.Length != 6 || Math.Abs(live - vwap) > .65 * atr) return false;
+        if (atr <= 0 || recent.Length is not (3 or 6) || Math.Abs(live - vwap) > .65 * atr) return false;
         for (int i = 0; i < recent.Length; i++)
         {
             var bar = recent[i];
-            if (bar.Start.Date != last.Date || bar.Start != last.AddMinutes(5 * (i - 5))
+            if (bar.Start.Date != last.Date || bar.Start != last.AddMinutes(5 * (i + 1 - recent.Length))
                 || bar.Volume <= 0 || Math.Abs(bar.Close - vwap) > .65 * atr) return false;
         }
         return Math.Abs(recent[^1].Close - recent[0].Close) <= .5 * atr;
+    }
+
+    private static bool BalancedAtLocalVwap(Candle[] bars, DateTimeOffset last, double sessionVwap, double live, double atr)
+    {
+        if (bars.Length != 3 || bars.Any(b => b.Volume <= 0) || Math.Abs(live - sessionVwap) > 2.5 * atr) return false;
+        double high = bars.Max(b => b.High), low = bars.Min(b => b.Low);
+        if (high - low > 1.5 * atr || live < low || live > high) return false;
+        double localVwap = bars.Sum(b => (b.High + b.Low + b.Close) / 3 * b.Volume) / bars.Sum(b => (double)b.Volume);
+        return BalancedAtVwap(bars, last, localVwap, live, atr);
     }
 
     public static bool EntryExpiryAllowed(bool indexExpiryToday,DateOnly day,DateOnly expiry)=>!indexExpiryToday&&expiry>day;
@@ -285,19 +296,25 @@ static class Quant
         string[] neutralRegimeNames=["ADX","VWAP","Opening range","RSI","Bands","Momentum","Demand/supply zones","Volume pressure"];
         double neutralDirection=Math.Round(100*np.Where(x=>neutralRegimeNames.Contains(x.Name)).Sum(x=>x.Earned)/71,2);
         SignalScore Guard(SignalScore x){var g=MarketGuard.Evaluate(x.Bias,structure,participation,oi);bool allowed=EntryExpiryAllowed(expiryToday,day,expiry);return x with{EntryCap=allowed?g.Ceiling:0,Parts=x.Parts.Append(new ScorePart("Independent entry filter (unweighted)",0,0,(allowed?"":"Expiry-day observation only; entry ceiling 0. Non-expiry guard: ")+g.Detail)).ToArray()};}
-        bool balanced = BalancedAtVwap(recentFutures, last, vwap, fp, atr);
-        bool vwapConfirmed = around || balanced;
+        var lastThree = recentFutures[^3..];
+        bool threeBarBalance = BalancedAtVwap(lastThree, last, vwap, fp, atr);
+        bool sixBarBalance = BalancedAtVwap(recentFutures, last, vwap, fp, atr);
+        bool localBalance = BalancedAtLocalVwap(lastThree, last, vwap, fp, atr);
+        bool vwapConfirmed = around || threeBarBalance || sixBarBalance || localBalance;
         var missing = new List<string>();
         if (!inside) missing.Add("two closes inside the opening range");
-        if (!vwapConfirmed) missing.Add("a VWAP cross near the live price or six closes holding near VWAP");
+        if (!vwapConfirmed) missing.Add("a session VWAP cross or balance near session or three-bar VWAP");
         if (!stable) missing.Add("stable Bollinger bands");
         if (!(adx < 20)) missing.Add("ADX below 20");
         if (!volOk) missing.Add("VIX and option IV within limits");
         string neutralSummary = missing.Count > 0 ? "Waiting for " + string.Join(", ", missing) + "."
-            : around ? "Range confirmed by a VWAP cross." : "Range confirmed by six closes holding near VWAP.";
+            : around ? "Range confirmed by a session VWAP cross."
+            : threeBarBalance ? "Range confirmed by three closes near session VWAP."
+            : sixBarBalance ? "Range confirmed by six closes near session VWAP."
+            : "Range confirmed around the last 15 minutes’ volume-weighted price.";
         var neutral = new SignalScore("Neutral", np.Sum(x => x.Earned), np, missing.Count == 0,
-            DirectionScore: neutralDirection, ConfirmationSummary: neutralSummary,
-            ConfirmationDetail: $"Inside opening range {inside}; VWAP crossing/distance {around}; six-bar VWAP balance {balanced}; bands stable {stable}; ADX <20 {adx<20}; volatility {volOk}");
+            DirectionScore: neutralDirection, ConfirmationSummary: neutralSummary, LocalRangeBalanced: localBalance,
+            ConfirmationDetail: $"Inside opening range {inside}; VWAP crossing/distance {around}; three/six-bar session VWAP balance {threeBarBalance}/{sixBarBalance}; three-bar local VWAP balance {localBalance}; bands stable {stable}; ADX <20 {adx<20}; volatility {volOk}");
         SignalScore[] scores=[Guard(Direction(true)),Guard(Direction(false)),Guard(neutral)];
         if(!EntryExpiryAllowed(expiryToday,day,expiry))return new(index,now,scores,"Expiry-day observation only; no executable candidates. Scores use next available expiry IV/OI. "+string.Join(" | ",scores.Select(x=>$"{x.Bias}: direction {x.DirectionScore:F1}; raw setup {x.Score:F1}; {x.ConfirmationDetail}")),[]);
         var entry=EligibleBias(scores);
@@ -382,6 +399,13 @@ static class Quant
         }
         var bar=new DateTimeOffset(2026,12,7,10,0,0,Technical.Offset);var memory=new ConfidenceHistory();
         var flat = Enumerable.Range(0,6).Select(i => new Candle(bar.AddMinutes((i-5)*5),101,103,100,102,50)).ToArray();
+        var recentThree = flat[^3..];
+        Check(BalancedAtVwap(recentThree,bar,100,103,10) && !BalancedAtVwap(recentThree[1..],bar,100,103,10),
+            "three completed bars are sufficient for session balance, two are insufficient");
+        Check(!BalancedAtLocalVwap([recentThree[0] with { Start=bar.AddMinutes(-15) },..recentThree[1..]],bar,120,102,10)
+            && !BalancedAtLocalVwap(recentThree,bar,130,102,10)
+            && !BalancedAtLocalVwap([..recentThree[..2],recentThree[2] with { High=116 }],bar,120,102,10),
+            "local balance excludes gaps, excessive session extension and wide ranges");
         Check(BalancedAtVwap(flat,bar,100,103,10), "one-sided tight range near VWAP confirms");
         Check(!BalancedAtVwap(flat,bar,100,107,10)
             && !BalancedAtVwap([..flat[..5],flat[5] with {Close=94}],bar,100,101,10)

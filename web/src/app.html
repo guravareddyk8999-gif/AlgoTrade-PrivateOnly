@@ -11,7 +11,7 @@
         {{item.label}}
       </button>
     </nav>
-    <div class="sidebar-footer"><span>V7.3.20</span><span>Paper trading</span></div>
+    <div class="sidebar-footer"><span>V7.3.21</span><span>Paper trading</span></div>
   </aside>
 
   <main>
@@ -51,7 +51,8 @@
 <p class="notice">In Market data, connect Kite and start both-index watchlists first. Confirm the trading calendar and major-event risk yourself. Automatic entry window: 09:45–15:00 IST (no new entries at or after 15:00); normal exit attempt 15:10 IST. Scores are experimental; missing evidence gets zero points. Target new position margin ₹12.5L (not a minimum); smaller executable baskets are allowed. Confidence-tier ceiling, five-level executable depth and virtual-capital loss bound apply. Overnight disabled. Scenario profit is not expected profit or a probability.</p>
 <details class="entry-rules"><summary>How paper entries qualify</summary>
 <p><strong>Early entry.</strong> A confirmed bullish, bearish or neutral setup can reach spread selection on the first qualifying 5-minute bar. It needs a direction or regime score of 90+, a raw setup score of 75+, a raw lead of 20+ over both alternatives, and an entry ceiling of 89+. An eligible opposing bias on the previous bar requires a second bar. Early entries use the lowest sizing tier.</p>
-<p><strong>Neutral confirmation.</strong> A range can qualify when futures cross VWAP or hold close to it. For the second route, all six completed 5-minute closes and the live price must be within 0.65 ATR of session VWAP. The first and last closes must be within 0.5 ATR of each other. Opening range, bands, ADX and volatility checks still apply.</p>
+<p><strong>Neutral confirmation.</strong> Three completed 5-minute futures candles can confirm balance near session VWAP or their own volume-weighted price. The closes and live price must be within 0.65 ATR of the chosen average, with first-to-last drift at most 0.5 ATR. For the local average, the high-to-low range must fit within 1.5 ATR and the live price must be inside it and within 2.5 ATR of session VWAP. The previous session VWAP cross and six-close routes also qualify.</p>
+<p><strong>Early neutral entry.</strong> A confirmed three-bar local range can start a spread search at the lowest sizing tier with regime and raw scores of 75+, a raw lead of 20+, and an entry ceiling of 100. An eligible opposing prior bar requires another confirmation.</p>
 <p><strong>Iron condor strikes.</strong> Below entry confidence 80, the engine first searches short strikes with absolute delta from 0.10 to 0.15. If no spread passes the preliminary checks, it also tries nearby strikes up to 0.20. Each spread must earn at least 5% of its modeled stress loss in the flat-market scenario and pass execution checks before paper entry.</p>
 <p><strong>Two-bar entry.</strong> Other setups need the same eligible bias on two consecutive completed bars. The standard route requires a confirmed raw score of 70+ and a 20-point lead. A confirmed bullish or bearish setup can also qualify with direction 80+, raw score 60+ and a 10-point direction lead at the lowest sizing tier. Market and spread risk checks apply to every route.</p>
 </details>
