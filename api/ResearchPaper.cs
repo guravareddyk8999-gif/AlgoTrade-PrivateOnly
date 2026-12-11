@@ -27,7 +27,7 @@ sealed class ResearchPaper(KiteStream feed,KiteReadOnly kite,TechnicalService te
     ResearchClose[] Today(DateTimeOffset n)=>Journal.Closed.Where(x=>x.ClosedAt.Date==n.Date).ToArray();
     decimal UsedMargin(DateTimeOffset n,decimal proposed=0)=>Math.Max(proposed,Math.Max(Today(n).Select(x=>x.Position.Trade.Margin).DefaultIfEmpty(0).Max(),Journal.Active?.Trade.Margin??0));
     decimal RealisedToday(DateTimeOffset n)=>Today(n).Sum(x=>x.Position.Pnl);
-    public object Read(){lock(gate){var j=Journal;return new{mode="AUTOMATIC EXPERIMENTAL PAPER ONLY",engineVersion="7.3.22",now=Now(),armed=armed==Day(Now()),note,monitor,scanning,scanned,offer=offer?.Expires>Now()?offer:null,analyses,active=j.Active,closed=j.Closed.ToArray(),events=j.Events.TakeLast(100).ToArray(),net=j.Closed.Sum(x=>x.Position.Pnl),usedMarginToday=UsedMargin(Now()),dailyStop=-Quant.DailyFloor(UsedMargin(Now())),availableCapital=Quant.Capital-(j.Active?.Trade.Margin??0)};}}
+    public object Read(){lock(gate){var j=Journal;return new{mode="AUTOMATIC EXPERIMENTAL PAPER ONLY",engineVersion="7.3.23",now=Now(),armed=armed==Day(Now()),note,monitor,scanning,scanned,offer=offer?.Expires>Now()?offer:null,analyses,active=j.Active,closed=j.Closed.ToArray(),events=j.Events.TakeLast(100).ToArray(),net=j.Closed.Sum(x=>x.Position.Pnl),usedMarginToday=UsedMargin(Now()),dailyStop=-Quant.DailyFloor(UsedMargin(Now())),availableCapital=Quant.Capital-(j.Active?.Trade.Margin??0)};}}
     public object Export(){lock(gate)return new{active=Journal.Active,closed=Journal.Closed.ToArray(),events=Journal.Events.ToArray()};}
     public object Arm(bool confirmed){lock(gate){var n=Now();if(!confirmed||!Technical.InSession(n)||n.TimeOfDay>=EntryCutoff)throw new InvalidOperationException("Confirm normal trading session and no major event; arm before 15:00 IST.");if(legacy.HasActive())throw new InvalidOperationException("Close the existing legacy manual paper position first.");armed=Day(n);offer=null;note="Armed. Waiting for completed candles and fresh stream.";Log("Arm","User confirmed holiday/event calendar.");return Read();}}
     public object Disarm(){lock(gate){armed=null;offer=null;note="Disarmed. Existing paper position is still monitored.";Log("Disarm",note);return Read();}}
@@ -67,6 +67,24 @@ sealed class ResearchPaper(KiteStream feed,KiteReadOnly kite,TechnicalService te
         var stress=MarketGuard.StressLoss(result);if(!stress.HasValue){reason="Adverse-move stress model unavailable";return null;}
         if(MarketGuard.Quality(result,stress.Value) is {} qualityReason){reason=qualityReason;return null;}
         return result with{StressLoss=stress};}
+    internal static ResearchCandidate? SelectExecutable(IEnumerable<ResearchCandidate> sized, IEnumerable<ResearchCandidate> oneLots,
+        FeedView snapshot, Func<ResearchCandidate,string?> riskGate, List<string> rejected)
+    {
+        static IEnumerable<ResearchCandidate> Rank(IEnumerable<ResearchCandidate> candidates) =>
+            candidates.OrderByDescending(c => c.Margin >= Quant.DeploymentTarget).ThenByDescending(c => c.ScenarioProfit / c.Margin);
+
+        foreach (var basket in Rank(sized).Concat(Rank(oneLots)))
+        {
+            var current = Reprice(basket, snapshot, basket.Margin, out var reason);
+            if (current != null)
+            {
+                reason = riskGate(current) ?? "";
+                if (reason.Length == 0) return current;
+            }
+            rejected.Add($"{basket.Index} {basket.Strategy}, {basket.Lots} lot(s): {reason}");
+        }
+        return null;
+    }
     async Task<object> EnterAutomatically(Guid id,CancellationToken ct){await approval.WaitAsync(ct);try{ResearchOffer chosen;lock(gate){chosen=offer??throw new InvalidOperationException("No active offer.");if(chosen.Id!=id||chosen.Expires<=Now())throw new InvalidOperationException("Offer expired.");var reason=RiskGate(chosen.Candidate,Now());if(reason!=null)throw new InvalidOperationException(reason);}
         var c=chosen.Candidate;var fresh=Requote(c.Legs,feed.Capture(),true,c.Lots,true)??throw new InvalidOperationException("Quotes not executable. Wait for a fresh offer.");decimal margin=await kite.BasketMargin(fresh,ct,c.Lots);
         lock(gate){if(offer?.Id!=id||chosen.Expires<=Now())throw new InvalidOperationException("Offer expired during revalidation.");if(margin>c.Margin)throw new InvalidOperationException("Margin increased; wait for fresh offer.");var currentFeed=feed.Capture();if(!histories.TryGetValue(c.Index,out var h))throw new InvalidOperationException("Current indicator state unavailable.");var a=Quant.Analyse(c.Index,h,currentFeed,oi.Capture(c.Index,currentFeed),sentiment.Capture(currentFeed.Now),c,PriorScores(c.Index,h),participation.Capture(currentFeed.Now));
@@ -116,7 +134,12 @@ sealed class ResearchPaper(KiteStream feed,KiteReadOnly kite,TechnicalService te
             }else if(row!=null&&row.Scores.Length==0){Log("ActiveConfidenceUnavailable",row.Note,new{active.Id,active.Trade.Index});}
             note="Monitoring active position; new entries blocked.";continue;}
             note=RiskGate(null,Now())??"Checking paper entry confidence, candidate margin, positive scenario (excluding fees) and stop feasibility.";Log("Scan",note,analyses);if(RiskGate(null,Now())!=null)continue;}
-        List<ResearchCandidate> valid=[];List<string> rejected=[];foreach(var a in list.SelectMany(x=>x.Candidates.Take(3)).OrderByDescending(x=>x.ScenarioProfit/x.MaxLoss)){string label=$"{a.Index} {a.Strategy} [{string.Join(", ",a.Legs.Where(l=>l.Side=="SELL").Select(l=>$"{l.Strike} {l.Right}"))}]";var fresh=Requote(a.Legs,feed.Capture(),true,1,true);if(fresh==null){rejected.Add(label+": fresh depth unavailable");continue;}try{var oneMargin=await kite.BasketMargin(fresh,ct);var one=Reprice(a,feed.Capture(),oneMargin,out var why);if(one==null){rejected.Add(label+": "+why);continue;}
+        List<ResearchCandidate> valid=[],oneLots=[];List<string> rejected=[];foreach(var a in list.SelectMany(x=>x.Candidates.Take(3)).OrderByDescending(x=>x.ScenarioProfit/x.MaxLoss)){string label=$"{a.Index} {a.Strategy} [{string.Join(", ",a.Legs.Where(l=>l.Side=="SELL").Select(l=>$"{l.Strike} {l.Right}"))}]";var fresh=Requote(a.Legs,feed.Capture(),true,1,true);if(fresh==null){rejected.Add(label+": fresh depth unavailable");continue;}try{var oneMargin=await kite.BasketMargin(fresh,ct);var one=Reprice(a,feed.Capture(),oneMargin,out var why);if(one==null){rejected.Add(label+": "+why);continue;}
+            // Preserve the independently margined one-lot basket if larger sizing fails or market depth falls.
+            lock(gate){
+                if(RiskGate(one,Now()) is {} oneReason) rejected.Add(label+": one lot: "+oneReason);
+                else oneLots.Add(one);
+            }
             int lots=Quant.SizeLimit(Quant.Capital*Quant.Allocation(one.Confidence),oneMargin,one.MaxLoss,DepthLots(one.Legs,feed.Capture()));
             if(lots<=0){rejected.Add(label+": no lots fit margin, virtual-capital loss bound or five-level depth limits");continue;}
             ResearchCandidate? sized=null; // verify actual full basket; linear estimate is only an upper sizing guess
@@ -124,7 +147,7 @@ sealed class ResearchPaper(KiteStream feed,KiteReadOnly kite,TechnicalService te
             // Depth and payoff bound constrain the search, but only actual margin may authorize entry.
             decimal ceiling=Quant.Capital*Quant.Allocation(one.Confidence);
             int hardMax=(int)Math.Min(Math.Min(decimal.Floor(Quant.Capital/one.MaxLoss),int.MaxValue),Math.Max(0L,DepthLots(one.Legs,feed.Capture())));
-            int lo=1,hi=hardMax;var tried=new HashSet<int>();
+            int lo=2,hi=hardMax;var tried=new HashSet<int>();
             for(int attempt=0;lo<=hi&&attempt<8;attempt++){
                 lots=Math.Clamp(lots,lo,hi);if(!tried.Add(lots))break;
                 var snapshot=feed.Capture();var sizedFresh=Requote(one.Legs,snapshot,true,lots,true);
@@ -142,8 +165,8 @@ sealed class ResearchPaper(KiteStream feed,KiteReadOnly kite,TechnicalService te
                 }
                 if(lo<=hi){var estimate=decimal.Floor(lots*ceiling/margin);lots=(int)Math.Clamp(estimate,(decimal)lo,(decimal)hi);if(tried.Contains(lots))lots=lo+(hi-lo)/2;}
             }
-            if(sized!=null)valid.Add(sized);else rejected.Add(label+": dynamic sizing failed: "+why);}catch(Exception) when(!ct.IsCancellationRequested){rejected.Add(label+": basket margin request or validation failed");}}
-        Guid? autoId=null;lock(gate){var x=valid.OrderByDescending(x=>x.Margin>=Quant.DeploymentTarget).ThenByDescending(x=>x.ScenarioProfit/x.Margin).FirstOrDefault();string finalReason="";var current=x==null?null:Reprice(x,feed.Capture(),x.Margin,out finalReason);if(current==null){note=x!=null?"No trade: "+finalReason:rejected.Count>0?"No trade: "+rejected[0]:"No trade: no preliminary candidates. "+string.Join(" | ",list.Select(z=>$"{z.Index}: {z.Note}"));Log("NoTrade",note,rejected.ToArray());}else if(RiskGate(current,Now()) is {} reason){note=reason;Log("NoTrade",reason);}else{offer=new(Guid.NewGuid(),Now().AddSeconds(30),current);note="Automatic paper entry: revalidating fresh prices and margin.";autoId=offer.Id;Log("AutoCandidate",$"{note} Actual planned margin {current.Margin:F2}; deployment target {Quant.DeploymentTarget:F2} (not mandatory); {current.Lots} lots.",offer);}}
+            if(sized!=null)valid.Add(sized);}catch(Exception) when(!ct.IsCancellationRequested){rejected.Add(label+": basket margin request or validation failed");}}
+        Guid? autoId=null;lock(gate){var current=SelectExecutable(valid,oneLots,feed.Capture(),c=>RiskGate(c,Now()),rejected);if(current==null){note=rejected.Count>0?"No trade: "+rejected[^1]:"No trade: no preliminary candidates. "+string.Join(" | ",list.Select(z=>$"{z.Index}: {z.Note}"));Log("NoTrade",note,rejected.ToArray());}else{offer=new(Guid.NewGuid(),Now().AddSeconds(30),current);note="Automatic paper entry: revalidating fresh prices and margin.";autoId=offer.Id;Log("AutoCandidate",$"{note} Actual planned margin {current.Margin:F2}; deployment target {Quant.DeploymentTarget:F2} (not mandatory); {current.Lots} lots.",offer);}}
         if(autoId is {} id){try{await EnterAutomatically(id,ct);lock(gate)note="Automatically opened paper position.";}catch(Exception ex) when(!ct.IsCancellationRequested){lock(gate){if(offer?.Id==id)offer=null;note="Automatic entry rejected by final revalidation: "+(ex is InvalidOperationException?ex.Message:"request failed");Log("AutoRejected",note);}}}
     }catch(OperationCanceledException) when(ct.IsCancellationRequested){break;}catch(Exception){lock(gate){note="Scan failed; no entry. Check data and journal.";offer=null;}}finally{lock(gate)scanning=false;}}}
 }

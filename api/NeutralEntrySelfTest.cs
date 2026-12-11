@@ -87,6 +87,21 @@ static class NeutralEntrySelfTest
             ? q with { Tick=q.Tick! with { Ltp=(decimal)spot+9 } } : q).ToArray() };
         if (Quant.Analyse("NIFTY", displaced, escaped, cues:cues, participation:breadth, revalidate:localCondor).Candidates.Length != 0)
             throw new Exception("Quote outside the local range must invalidate the offered condor.");
+        // The chain is executable at one lot. A second lot has no available depth at the offer check.
+        var thin = feed with { Quotes = quotes.Select(q => q with { Tick=q.Tick! with {
+            Bids=[new(q.Tick!.Bid!.Value,65)], Asks=[new(q.Tick.Ask!.Value,65)] } }).ToArray() };
+        var oneLot = condor with { Margin=400000 };
+        var twoLots = Quant.Size(condor,2) with { Margin=800000 };
+        var rejectionReasons = new List<string>();
+        var fallback = ResearchPaper.SelectExecutable([twoLots], [oneLot], thin, _ => null, rejectionReasons);
+        if (fallback?.Lots != 1 || !Quant.SameSpread(oneLot,fallback) || rejectionReasons.Count != 1)
+            throw new Exception("A checked one-lot spread must survive loss of larger depth. " + string.Join(", ",rejectionReasons));
+        if (ResearchPaper.SelectExecutable([twoLots], [oneLot], feed, _ => null, [])?.Lots != 2)
+            throw new Exception("A larger executable basket keeps its priority.");
+        if (ResearchPaper.SelectExecutable([twoLots,oneLot], [], thin, _ => null, [])?.Lots != 1)
+            throw new Exception("A rejected first choice cannot hide an executable ranked alternative.");
+        if (ResearchPaper.SelectExecutable([twoLots], [oneLot], thin, _ => "Daily stop", []) != null)
+            throw new Exception("One-lot fallback must respect the current risk gate.");
         var blocked = Quant.Analyse("NIFTY", snapshot, feed with { Expiring = ["NIFTY"] });
         if (blocked.Candidates.Length != 0) throw new Exception("Expiry veto must apply to the balanced range.");
         Console.WriteLine("Synthetic neutral scan and spread revalidation passed.");
