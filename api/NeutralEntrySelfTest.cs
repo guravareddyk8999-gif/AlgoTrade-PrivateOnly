@@ -38,6 +38,7 @@ static class NeutralEntrySelfTest
                 Quote($"{strike}{right}", (decimal)Quant.Price(spot, strike, years, .15, right == "CE"), right, strike);
         }
         var feed = new FeedView(now, true, DateOnly.FromDateTime(now.Date), [], quotes.ToArray());
+        DirectionalEntrySelfTest.Run(snapshot, feed);
         var analysis = Quant.Analyse("NIFTY", snapshot, feed);
         var condor = analysis.Candidates.FirstOrDefault(c => c.Strategy == "IronCondor" && c.Confidence == 74);
         if (condor == null || !analysis.Scores.Single(s => s.Bias == "Neutral").Confirmed)

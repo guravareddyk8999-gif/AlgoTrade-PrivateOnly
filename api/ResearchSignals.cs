@@ -274,11 +274,13 @@ static class Quant
                 if(auction[0].Available)auction[0]=auction[0] with{Earned=Math.Max(auction[0].Earned,6),Evidence=auction[0].Evidence+"; supported trend continuation (up to 6 points); "+continuation.Detail};
             }
             bool chase=continuation.Supported&&!continuation.EntryReady;
-            bool localConfirmed=confirm&&trend&&momentum&&volOk&&!chase&&!continuation.Exhaustion;
+            bool localConfirmed=(confirm||continuation.EntryReady)&&trend&&momentum&&volOk&&!chase&&!continuation.Exhaustion;
+            string? signalSummary = localConfirmed ? $"{bias} setup confirmed by " +
+                (confirm ? "spot opening-range breakout." : "futures trend continuation.") : null;
             string checks=$"Opening breakout {confirm}; trend alignment {trend}; momentum {momentum} (ordinary {ordinaryMomentum}, continuation {continuation.EntryReady}); volatility {volOk}; extended alternative setup {chase}; {continuation.Detail}";
             double direction=TrendEvidence.DirectionStrength(trendGrade,multi,confirm?Ramp(breakout,0,.25):0,continuation.StructureGrade,regimeMomentum,volumeFraction);
             var p=new ScorePart[]{Grade("Trend",15,trendGrade,$"EMA20 {a.Ema20:F2}; EMA50 {a.Ema50:F2}; prior EMA20 {prevEma:F2}; futures close {completedFuture:F2}; VWAP {vwap:F2}",prevEma.HasValue),Grade("Timeframes",12,multi,$"5/15/30m close-vs-EMA20 normalized by 5m ATR {atr:F2}"),Grade("Opening range",12,confirm?Ramp(breakout,0,.25):0,$"Two closes; signed breakout {breakout:F2} ATR"),Grade("Momentum",8,momentumGrade,$"RSI {rsi:F2}; ADX {adx:F2}; {continuation.Detail}"),Grade("Volatility",10,volGrade,$"VIX {vix:F2}; local IV {iv:P2}")};
-            p=p.Concat(auction).Concat(OpenInterestService.Parts(oi,bias,spot.Value)).Concat(cues==null?new[]{new ScorePart("Global cues",0,5,"Missing",false),new ScorePart("Institutional flow",0,5,"Missing",false)}:SentimentService.Parts(cues,false,bias).Concat(SentimentService.Parts(cues,true,bias))).ToArray();return new(bias,p.Sum(x=>x.Earned),p,localConfirmed,DirectionScore:direction,ConfirmationDetail:checks);
+            p=p.Concat(auction).Concat(OpenInterestService.Parts(oi,bias,spot.Value)).Concat(cues==null?new[]{new ScorePart("Global cues",0,5,"Missing",false),new ScorePart("Institutional flow",0,5,"Missing",false)}:SentimentService.Parts(cues,false,bias).Concat(SentimentService.Parts(cues,true,bias))).ToArray();return new(bias,p.Sum(x=>x.Earned),p,localConfirmed,DirectionScore:direction,ConfirmationDetail:checks,ConfirmationSummary:signalSummary);
         }
         bool inside=current.All(x=>x.Start.Date==now.Date&&x.Close>h.OpeningLow&&x.Close<h.OpeningHigh);
         var recentFutures=fs.TakeLast(6).ToArray();bool crosses=recentFutures.Any(x=>x.Close>vwap)&&recentFutures.Any(x=>x.Close<vwap);
